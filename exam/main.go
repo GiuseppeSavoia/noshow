@@ -14,6 +14,8 @@ func main() {
 	switch {
 	case len(os.Args) == 2 && os.Args[1] == "fetch":
 		err = fetch()
+	case len(os.Args) == 2 && os.Args[1] == "score":
+		err = report(os.Stdout)
 	default:
 		err = fmt.Errorf("use: go run ./exam fetch | score")
 	}

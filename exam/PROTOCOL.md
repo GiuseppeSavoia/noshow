@@ -22,6 +22,8 @@ Buoys and stations are drawn at random with a fixed seed among all those availab
 
 These are the times at which things happened, not the times at which a server received them, except for the kernel (when the tag was signed).
 
+In the first table every key is watched alone, so that rules are compared with rules: noshow gets an engine for each key, and cannot use what it knows about the others. In the second all keys share an engine, as they do in use.
+
 ## Two questions
 
 **How often does it cry wolf?** Every rule watches the first 16 gaps of a key, then is scored on the rest. An alarm is *wrong* if the key was only late (it arrived less than one usual gap after the alarm), or if this key is regularly silent for that long: at least 1 of its gaps in 50, over its whole life, is about as long. The other alarms are *justified*. The second rule goes against noshow: silence for three days from a Tuesday is news for a job that rests on weekends, but here an alarm about it counts as wrong.
@@ -40,9 +42,11 @@ Three simpler rules, each with one number `k` for its patience:
 
 ## What counts as success
 
-noshow passes on a data set if its median delay is shorter than that of every rival so tuned, or if no `k` makes the rival as quiet as noshow. The README reports every data set, including those that noshow fails.
+For each data set the verdict is one of three, by the median delay. *Better*: noshow's is shorter than that of every rival so tuned by more than 0.1 usual gaps, or no `k` makes the rival as quiet as noshow. *Worse*: a rival's is shorter than noshow's by more than 0.1 usual gaps. *Equal*: anything else. The README reports every data set, including those on which noshow is worse.
 
-A second table is about groups: a quarter of the keys of `pm25` and of `ecb` stop at once, 20 times, on days drawn at random. It reports how many were found, after how long, how many healthy keys were accused, and how many separate alarms a person would have received.
+Why 0.1: it is noshow's own least patience. Four of the sources know the day but not the hour, and on such data a rule with no patience at all looks perfect as long as the key never skips a day, although in practice it would cry every time something came a second late. A rehearsal of the scoring program on made-up data showed this, before the download.
+
+A second table is about groups: a quarter of the keys of `pm25` and of `ecb` stop at once, 20 times, on days drawn at random between 30% and 90% of the way through the data. Only keys that were past their first 16 gaps, that were not missing already and that did come again are drawn. The table reports how many were found within 40 usual gaps, after how long, how many healthy keys got a wrong alarm in the 10 usual gaps after the stop, and how many separate alarms a person would have received about the keys that stopped.
 
 ## After the exam
 

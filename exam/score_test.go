@@ -2,7 +2,10 @@ package main
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
+
+	"github.com/GiuseppeSavoia/noshow/internal/engine"
 )
 
 const d = 86400
@@ -101,5 +104,76 @@ func TestTunedRivalIsTheHastiestAllowed(t *testing.T) {
 	}
 	if again, _ := tuned(rivals[1], 0, keys, past, drawStops(keys)); again != k {
 		t.Error("the draw must not change between two calls")
+	}
+}
+
+// moved shifts the times of a key to a real date: for the engine, 0 is not a time.
+func moved(k keyed) keyed {
+	for i := range k.at {
+		k.at[i] += 20000 * d
+	}
+	return k
+}
+
+func TestNoshow(t *testing.T) {
+	gaps := repeat(30, d, d, d, d, 3*d)
+	gaps = append(gaps, 7*d) // a whole week is skipped
+	gaps = append(gaps, repeat(30, d, d, d, d, 3*d)...)
+	gaps = append(gaps, d+4*3600, d-4*3600) // only late
+	keys := []keyed{moved(series("job", gaps...))}
+	past := histOf(keys)
+	var cuts []stop
+	for i := warmup; i < 100; i++ {
+		cuts = append(cuts, stop{0, i})
+	}
+	cuts = append(cuts, cuts[0])
+	r := scoreNoshow(keys, past, cuts)
+	if r.judged != len(gaps)-warmup || r.wrong != 1 || r.justified != 1 || r.blind != 0 || len(r.delays) != len(cuts) {
+		t.Errorf("judged %d, wrong %d, justified %d, blind %d, %d delays", r.judged, r.wrong, r.justified, r.blind, len(r.delays))
+	}
+	if got := r.delay(0.5); got < 0.05 || got > 0.15 {
+		t.Errorf("the median delay is %.2f gaps", got)
+	}
+	// What the score takes for the moment of the alarm is the moment at which the engine raises it.
+	for _, c := range cuts {
+		e := engine.New()
+		var alarm int64
+		e.OnEvent = func(ev engine.Event) { alarm = ev.At }
+		for _, at := range keys[0].at[:c.i+1] {
+			e.Advance(at * second)
+			e.Seen("job", at*second)
+		}
+		alarm = 0
+		limit := e.Limit("job")
+		e.Advance(limit)
+		if alarm != 0 {
+			t.Fatalf("arrival %d: too early", c.i)
+		}
+		if e.Advance(limit + 1); alarm != limit {
+			t.Fatalf("arrival %d: the limit is %d, the alarm came at %d", c.i, limit, alarm)
+		}
+	}
+}
+
+func TestOutage(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 1))
+	var keys []keyed
+	for n := range 40 {
+		var at []int64
+		for day := range int64(300) {
+			if day%7 < 5 && r.IntN(100) > 0 {
+				at = append(at, (20000+day)*d+int64(n)+r.Int64N(600))
+			}
+		}
+		keys = append(keys, newKeyed("job:"+string(rune('A'+n)), at))
+	}
+	for seed := range uint64(8) {
+		o := stopQuarter(keys, histOf(keys), seed)
+		if o.stopped < 9 || o.healthy < 28 || o.found != o.stopped || o.accused > 6 || o.alarms < 1 || o.alarms > 2 { // 1 day in 100 is skipped
+			t.Errorf("seed %d: %+v", seed, o)
+		}
+		if one := (&result{delays: o.delays}).delay(0.9); one > 1.2 {
+			t.Errorf("seed %d: 9 in 10 within %.2f gaps", seed, one)
+		}
 	}
 }
