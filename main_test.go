@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/GiuseppeSavoia/noshow/internal/golden"
 )
 
 // The tests that need a real process run this one again.
@@ -234,4 +236,11 @@ if nothing has come since then, 2 keys are missing now: db:one, db:two
 	if out != want || errs != "" {
 		t.Errorf("got\n%s%s\nwant\n%s", out, errs, want)
 	}
+}
+
+func TestReadme(t *testing.T) {
+	golden.Check(t, "README.md", "replay", func(command string) string {
+		_, out, errs := ask(t, "", strings.Fields(command)...)
+		return out + errs
+	})
 }

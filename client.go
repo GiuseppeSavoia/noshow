@@ -88,7 +88,7 @@ func send(addr string, args []string, out io.Writer) error {
 	case "SUBSCRIBE":
 		return l.listen(len(args)-2, out)
 	}
-	show(out, v)
+	resp.Print(out, v)
 	return nil
 }
 
@@ -105,28 +105,5 @@ func (l *line) listen(confirmations int, out io.Writer) error {
 		} else if m, ok := v.([]any); ok && len(m) == 3 {
 			fmt.Fprintf(out, "%v  %v\n", m[1], m[2])
 		}
-	}
-}
-
-// show prints a reply so that both people and scripts can read it: one thing on each line.
-func show(out io.Writer, v any) {
-	switch v := v.(type) {
-	case nil:
-		fmt.Fprintln(out, "(nil)")
-	case string:
-		fmt.Fprintln(out, strings.TrimRight(strings.ReplaceAll(v, "\r\n", "\n"), "\n"))
-	case []any:
-		for _, x := range v {
-			if row, ok := x.([]any); ok {
-				var cells []string
-				for _, c := range row {
-					cells = append(cells, fmt.Sprint(c))
-				}
-				x = strings.Join(cells, "  ")
-			}
-			show(out, x)
-		}
-	default:
-		fmt.Fprintln(out, v)
 	}
 }

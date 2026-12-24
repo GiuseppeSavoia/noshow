@@ -46,6 +46,8 @@ func (f *memFile) WriteAt(b []byte, at int64) (int, error) {
 
 var _ io.ReaderAt = (*memFile)(nil)
 
+func at(now int64) func() int64 { return func() int64 { return now } }
+
 func state(e *engine.Engine) string {
 	var b strings.Builder
 	e.Save(func(r []byte) { fmt.Fprintf(&b, "%x\n", r) })
@@ -71,7 +73,7 @@ func TestReplay(t *testing.T) {
 		r := rand.New(rand.NewPCG(seed, 9))
 		fs := memory{}
 		now := start
-		c, _, err := openCore(fs, "db", now)
+		c, _, err := openCore(fs, "db", at(now))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +148,7 @@ func TestReplay(t *testing.T) {
 
 func TestOpenAgain(t *testing.T) {
 	fs := memory{}
-	c, notes, err := openCore(fs, "db", start)
+	c, notes, err := openCore(fs, "db", at(start))
 	if err != nil || len(notes) != 1 || notes[0] != "db is new, it knows no keys yet" {
 		t.Fatalf("%q %v", notes, err)
 	}
@@ -157,7 +159,7 @@ func TestOpenAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs["db"].b = append(fs["db"].b, "the beginning of a record"...)
-	c, notes, err = openCore(fs, "db", start+100*minute)
+	c, notes, err = openCore(fs, "db", at(start+100*minute))
 	want := []string{"the last write was interrupted: 25 bytes that nobody had been promised are gone", "nobody was listening from 2026-01-05T00:19:00Z to 2026-01-05T01:40:00Z"}
 	if err != nil || !slices.Equal(notes, want) {
 		t.Fatalf("%q %v", notes, err)
@@ -166,23 +168,23 @@ func TestOpenAgain(t *testing.T) {
 		t.Errorf("a is %s", s)
 	}
 	c.close()
-	if _, _, err := openCore(fs, "db", start-day); err == nil || !strings.Contains(err.Error(), "the system clock says 2026-01-04T00:00:00Z, but db was written at 2026-01-05T01:40:00Z") {
+	if _, _, err := openCore(fs, "db", at(start-day)); err == nil || !strings.Contains(err.Error(), "the system clock says 2026-01-04T00:00:00Z, but db was written at 2026-01-05T01:40:00Z") {
 		t.Errorf("a clock that went back by a day: %v", err)
 	}
-	if c, _, err = openCore(fs, "db", start+99*minute); err != nil || c.e.Now() != start+100*minute {
+	if c, _, err = openCore(fs, "db", at(start+99*minute)); err != nil || c.e.Now() != start+100*minute {
 		t.Errorf("a clock that went back by a minute: %v", err)
 	}
 }
 
 func TestDeletedFile(t *testing.T) {
 	fs := memory{}
-	c, _, _ := openCore(fs, "db", start)
+	c, _, _ := openCore(fs, "db", at(start))
 	c.do(recSeen, start, []int64{start}, "a")
 	delete(fs, "db")
 	if note, err := c.tick(); err != nil || note != "db had been deleted, it has been written again" {
 		t.Fatalf("%q %v", note, err)
 	}
-	again, _, err := openCore(fs, "db", start)
+	again, _, err := openCore(fs, "db", at(start))
 	if err != nil || again.e.Len() != 1 {
 		t.Fatalf("%v", err)
 	}

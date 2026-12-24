@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -140,6 +141,7 @@ func Start(cfg Config) (_ *Server, err error) {
 	if err != nil {
 		return nil, err
 	}
+	debug.FreeOSMemory() // reading a long log leaves a lot behind
 	s.listener = listener
 	s.print(s.started, fmt.Sprintf("noshow %s listens on %s, its memory is %s", cfg.Version, listener.Addr(), cfg.Path))
 	for _, n := range notes {
@@ -197,12 +199,12 @@ func newServer(cfg Config, fs store.FS) (s *Server, notes []string, err error) {
 		audience: map[string]map[*client]bool{channelMissing: {}, channelCleared: {}}, clients: map[*client]bool{},
 	}
 	s.pulse.clock = cfg.clock
-	s.started = s.pulse.beat()
-	s.nextTidy = s.started + forgetEvery.Milliseconds()
-	s.core, notes, err = openCore(fs, cfg.Path, s.started)
+	s.core, notes, err = openCore(fs, cfg.Path, s.pulse.beat)
 	if err != nil {
 		return nil, nil, err
 	}
+	s.started = s.core.e.Now()
+	s.nextTidy = s.started + forgetEvery.Milliseconds()
 	s.journal = NewJournal(s.core.e, s.print)
 	if cfg.Webhook != "" {
 		s.hook = newWebhook(cfg.Webhook, s.core.e, cmp.Or(cfg.gather, gather), cmp.Or(cfg.pause, pause))

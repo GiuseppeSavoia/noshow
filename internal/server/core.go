@@ -44,11 +44,11 @@ const (
 	namesEach = 1000 // names in one record, at most
 )
 
-// openCore reads the file, if there is one, and puts a fresh one in its place. now is the present; the time since the last record is time in
-// which nobody was listening.
-func openCore(fs store.FS, path string, now int64) (c *core, notes []string, err error) {
+// openCore reads the file, if there is one, and puts a fresh one in its place. Between the last record and the present, nobody was listening.
+func openCore(fs store.FS, path string, clock func() int64) (c *core, notes []string, err error) {
 	c = &core{fs: fs, path: path, e: engine.New()}
 	torn, err := store.Load(fs, path, func(r store.Record) error { _, err := c.apply(r); return err })
+	now := clock() // reading may have taken a while
 	switch last := c.e.Now(); {
 	case errors.Is(err, os.ErrNotExist):
 		c.e.Advance(now)

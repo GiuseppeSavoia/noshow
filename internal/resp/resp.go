@@ -428,3 +428,30 @@ func (w *Writer) text(kind byte, s string) {
 	}, s))
 	w.bw.WriteString("\r\n")
 }
+
+// Print shows a reply so that both people and scripts can read it: one thing on each line.
+func Print(out io.Writer, v any) {
+	switch v := v.(type) {
+	case nil:
+		fmt.Fprintln(out, "(nil)")
+	case []string:
+		for _, x := range v {
+			Print(out, x)
+		}
+	case string:
+		fmt.Fprintln(out, strings.TrimRight(strings.ReplaceAll(v, "\r\n", "\n"), "\n"))
+	case []any:
+		for _, x := range v {
+			if row, ok := x.([]any); ok {
+				var cells []string
+				for _, c := range row {
+					cells = append(cells, fmt.Sprint(c))
+				}
+				x = strings.Join(cells, "  ")
+			}
+			Print(out, x)
+		}
+	default:
+		fmt.Fprintln(out, v)
+	}
+}
