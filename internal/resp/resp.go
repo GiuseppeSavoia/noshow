@@ -32,11 +32,20 @@ var ErrHTTP = errors.New("this is not an HTTP port")
 
 // Reader reads commands (server side) or replies (client side).
 type Reader struct {
-	br    *bufio.Reader
-	first bool
+	Limit int // bytes that one command may have in all; at first MaxCommand
+
+	br     *bufio.Reader
+	first  bool
+	inline bool
 }
 
-func NewReader(r io.Reader) *Reader { return &Reader{br: bufio.NewReaderSize(r, 16<<10), first: true} }
+func NewReader(r io.Reader) *Reader {
+	return &Reader{Limit: MaxCommand, br: bufio.NewReaderSize(r, 4<<10), first: true}
+}
+
+// Inline reports whether the last command came as plain text. That is how people type, and also how a web page or a careless HTTP library
+// can be made to talk to a port that is none of their business.
+func (r *Reader) Inline() bool { return r.inline }
 
 // Buffered reports whether more input has already arrived, so that a server can answer a pipeline with a single write.
 func (r *Reader) Buffered() bool { return r.br.Buffered() > 0 }
@@ -49,13 +58,14 @@ func (r *Reader) Command() ([]string, error) {
 			return nil, err
 		}
 		var args []string
-		if c == '*' {
-			args, err = r.array()
-		} else {
+		r.inline = c != '*'
+		if r.inline {
 			if err = r.br.UnreadByte(); err != nil {
 				return nil, err
 			}
-			args, err = r.inline()
+			args, err = r.text()
+		} else {
+			args, err = r.array()
 		}
 		r.first = false
 		if err != nil {
@@ -68,7 +78,7 @@ func (r *Reader) Command() ([]string, error) {
 }
 
 func (r *Reader) array() ([]string, error) {
-	n, err := r.length(MaxArgs, "multibulk")
+	n, err := r.length(min(MaxArgs, r.Limit), "multibulk")
 	if err != nil || n <= 0 {
 		return nil, err
 	}
@@ -82,14 +92,14 @@ func (r *Reader) array() ([]string, error) {
 		if c != '$' {
 			return nil, ProtocolError(fmt.Sprintf("expected '$', got '%s'", printable(c)))
 		}
-		size, err := r.length(MaxBulk, "bulk")
+		size, err := r.length(min(MaxBulk, r.Limit), "bulk")
 		if err != nil {
 			return nil, err
 		}
 		if size < 0 {
 			return nil, ProtocolError("invalid bulk length")
 		}
-		if total += size; total > MaxCommand {
+		if total += size; total > r.Limit {
 			return nil, ProtocolError("command too long")
 		}
 		s, err := r.exactly(size)
@@ -148,8 +158,8 @@ func (r *Reader) line(limit int) (string, error) {
 	return string(b), nil
 }
 
-func (r *Reader) inline() ([]string, error) {
-	s, err := r.line(MaxInline)
+func (r *Reader) text() ([]string, error) {
+	s, err := r.line(min(MaxInline, r.Limit))
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +347,7 @@ type Writer struct {
 	Resp3 bool // the client said HELLO 3
 }
 
-func NewWriter(w io.Writer) *Writer { return &Writer{bw: bufio.NewWriterSize(w, 16<<10)} }
+func NewWriter(w io.Writer) *Writer { return &Writer{bw: bufio.NewWriterSize(w, 4<<10)} }
 
 func (w *Writer) Flush() error { return w.bw.Flush() }
 

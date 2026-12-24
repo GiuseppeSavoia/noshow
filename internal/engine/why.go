@@ -13,6 +13,23 @@ func Clock(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02
 
 func dur(ms int64) string { return when.Short(time.Duration(ms) * time.Millisecond) }
 
+// pace writes a gap as people say it: a job that comes every 23h 59m 12s, more or less, comes every day.
+func pace(ms int64) string {
+	for _, unit := range []int64{day, hour, minute, second} {
+		if n := (ms + unit/2) / unit; n > 0 && max(ms-n*unit, n*unit-ms) <= ms/50 {
+			return dur(n * unit)
+		}
+	}
+	return dur(ms)
+}
+
+func ago(ms int64) string {
+	if ms < second {
+		return "just now"
+	}
+	return dur(ms) + " ago"
+}
+
 // Why explains the status of a key, in a few sentences. The first word of the first one is the status itself.
 func (e *Engine) Why(name string) []string {
 	k := e.keys[name]
@@ -34,7 +51,7 @@ func (e *Engine) Why(name string) []string {
 		d := e.deaf[len(e.deaf)-1]
 		first = fmt.Sprintf("unknown: noshow was not listening from %s to %s, so an arrival may have been lost", Clock(d.from), Clock(d.to))
 	case Late:
-		first = fmt.Sprintf("late: it was expected by %s, %s ago; missing after %s", Clock(due), dur(e.now-due), Clock(limit))
+		first = fmt.Sprintf("late: it was expected by %s, %s; missing after %s", Clock(due), ago(e.now-due), Clock(limit))
 	default:
 		first = fmt.Sprintf("ok: expected by %s, in %s; missing after %s", Clock(due), dur(due-e.now), Clock(limit))
 		if k.once != 0 {
@@ -47,12 +64,12 @@ func (e *Engine) Why(name string) []string {
 	if k.count == 0 {
 		out = append(out, "never seen")
 	} else {
-		out = append(out, fmt.Sprintf("last seen %s, %s ago; %s in all", Clock(k.last), dur(e.now-k.last), plural(k.count, "arrival")))
+		out = append(out, fmt.Sprintf("last seen %s, %s; %s in all", Clock(k.last), ago(e.now-k.last), plural(k.count, "arrival")))
 	}
 	out = append(out, k.habits()...)
 	if k.in != nil && len(k.in.keys) > 1 {
 		i := e.incident(k.group, k.in)
-		out = append(out, fmt.Sprintf("incident %d: %s, all silent since between %s and %s", i.ID, i.count(), Clock(i.From), Clock(i.To)))
+		out = append(out, "it is one of "+i.who()+i.when())
 	}
 	return out
 }
@@ -78,7 +95,7 @@ func (k *key) habits() []string {
 	case moodLearning:
 		return nil
 	case moodRegular:
-		rhythm := fmt.Sprintf("it comes every %s: on time %d times out of the last %d", dur(k.gap), c.onTime, c.gaps)
+		rhythm := fmt.Sprintf("it comes every %s: on time %d times out of the last %d", pace(k.gap), c.onTime, c.gaps)
 		if k.slot > 0 {
 			rhythm += ", and it usually pauses here"
 		}
@@ -122,39 +139,52 @@ func plural(n int64, what string) string {
 	return fmt.Sprintf("%d %ss", n, what)
 }
 
-func (i Incident) count() string {
+func (i Incident) who() string {
 	n := len(i.Missing)
-	s := fmt.Sprintf("%d of the %d keys of %s missing", n, i.Size, pattern(i.Group))
+	s := fmt.Sprintf("%d of the %d keys of %s", n, i.Size, pattern(i.Group))
 	if n == i.Size && n > 1 {
-		s = fmt.Sprintf("all the %d keys of %s missing", n, pattern(i.Group))
+		s = fmt.Sprintf("all the %d keys of %s", n, pattern(i.Group))
 	}
 	if len(i.Late) > 0 {
-		s += fmt.Sprintf(", %d more late", len(i.Late))
+		s += fmt.Sprintf(" (and %d more are late)", len(i.Late))
 	}
 	return s
 }
 
-// Describe sums up an incident in one line.
+// Describe says in one line who is missing, and what is known about it.
 func (e *Engine) Describe(i Incident) string {
-	if len(i.Missing)+len(i.Late) == 1 && len(i.Missing) == 1 {
+	if len(i.Missing) == 1 {
 		k := e.keys[i.Missing[0]]
-		s := fmt.Sprintf("%s: missing since %s", k.name, Clock(k.missing))
-		if k.count == 0 {
-			return s + ", never seen"
+		s := k.name + ", never seen"
+		if k.count > 0 {
+			s = k.name + ", last seen " + Clock(k.last)
+			if k.why == byRhythm && k.mood == moodRegular {
+				s += ", it comes every " + pace(k.gap)
+			}
 		}
-		s += ", last seen " + Clock(k.last)
-		if k.why == byRhythm && k.mood == moodRegular {
-			s += ", it comes every " + dur(k.gap)
+		if len(i.Late) > 0 {
+			s += fmt.Sprintf(" (and %d more of %s are late)", len(i.Late), pattern(i.Group))
 		}
 		return s
 	}
-	const shown = 3
-	names := i.Missing[:min(shown, len(i.Missing))]
-	list := strings.Join(names, ", ")
-	if more := len(i.Missing) - len(names); more > 0 {
-		list += fmt.Sprintf(" and %d more", more)
+	return i.who() + i.when() + ": " + Some(i.Missing)
+}
+
+// when says when all of them went silent, unless some have never been seen.
+func (i Incident) when() string {
+	if i.From == 0 || i.To < i.From {
+		return ""
 	}
-	return fmt.Sprintf("%s since %s, silent since between %s and %s: %s", i.count(), Clock(i.Since), Clock(i.From), Clock(i.To), list)
+	return fmt.Sprintf(", silent since between %s and %s", Clock(i.From), Clock(i.To))
+}
+
+// Some names the first few of a list, and counts the others.
+func Some(names []string) string {
+	const shown = 3
+	if len(names) <= shown+1 {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:shown], ", "), len(names)-shown)
 }
 
 // Summary counts the keys that match by status, in one line.

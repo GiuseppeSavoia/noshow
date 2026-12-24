@@ -125,6 +125,14 @@ func (e *Engine) Limit(name string) int64 {
 	return limit
 }
 
+// LastBlind returns the last time during which nobody was listening; zeros if there was none.
+func (e *Engine) LastBlind() (from, to int64) {
+	if n := len(e.deaf); n > 0 {
+		return e.deaf[n-1].from, e.deaf[n-1].to
+	}
+	return 0, 0
+}
+
 // A Date is an entry of the timetable.
 type Date struct {
 	At  int64
@@ -177,6 +185,14 @@ func (e *Engine) incident(g *group, i *incident) Incident {
 	slices.Sort(out.Missing)
 	slices.Sort(out.Late)
 	return out
+}
+
+// IncidentOf returns the open incident to which a key belongs, if any.
+func (e *Engine) IncidentOf(name string) (Incident, bool) {
+	if k := e.keys[name]; k != nil && k.in != nil {
+		return e.incident(k.group, k.in), true
+	}
+	return Incident{}, false
 }
 
 // Incidents returns the open incidents, the latest first.
