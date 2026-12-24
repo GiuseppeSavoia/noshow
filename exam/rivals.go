@@ -22,9 +22,9 @@ var rivals = []rival{
 	{"mean + k sigma", append([]float64{0}, grid(0.25, 60)...), func(p *past, k float64) float64 { return p.mean + k*p.sigma }},
 }
 
-// grid goes from lo to hi in steps of 5%.
+// grid goes from lo to hi in steps of 1%.
 func grid(lo, hi float64) (ks []float64) {
-	for k := lo; k < hi*1.05; k *= 1.05 {
+	for k := lo; k < hi*1.01; k *= 1.01 {
 		ks = append(ks, k)
 	}
 	return ks

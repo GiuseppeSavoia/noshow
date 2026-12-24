@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"sync"
 )
 
 // The rules of the exam. They were written, and committed, before any of the data was downloaded: see PROTOCOL.md.
@@ -80,12 +81,17 @@ type result struct {
 
 func (r *result) wrongPer1000() float64 { return 1000 * float64(r.wrong) / float64(max(1, r.judged)) }
 
+// delay is a quantile over all stops: those that were not noticed took for ever.
 func (r *result) delay(q float64) float64 {
-	if len(r.delays) == 0 {
+	n := len(r.delays) + r.blind
+	if n == 0 {
 		return math.NaN()
 	}
 	s := slices.Sorted(slices.Values(r.delays))
-	return s[int(q*float64(len(s)-1)+0.5)]
+	if i := int(q*float64(n-1) + 0.5); i < len(s) {
+		return s[i]
+	}
+	return math.Inf(1)
 }
 
 // alarmed scores an alarm raised at `at` during the silence that ends with arrival i. It was wrong if the key was only late (it came less
@@ -128,9 +134,17 @@ func scoreRival(v rival, k float64, keys []keyed, past [][]*past, cuts []stop) *
 // tuned gives a rival the best k that it could have had on this very exam: the least patient one that is wrong no more often than noshow.
 // nil if no k is patient enough.
 func tuned(v rival, limit float64, keys []keyed, past [][]*past, cuts []stop) (float64, *result) {
-	for _, k := range v.ks {
-		if r := scoreRival(v, k, keys, past, cuts); r.wrongPer1000() <= limit {
-			return k, r
+	for ks := range slices.Chunk(v.ks, 6) { // six at a time, only to be faster
+		results := make([]*result, len(ks))
+		var wg sync.WaitGroup
+		for i, k := range ks {
+			wg.Go(func() { results[i] = scoreRival(v, k, keys, past, cuts) })
+		}
+		wg.Wait()
+		for i, r := range results {
+			if r.wrongPer1000() <= limit {
+				return ks[i], r
+			}
 		}
 	}
 	return 0, nil

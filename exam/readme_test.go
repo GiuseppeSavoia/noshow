@@ -31,7 +31,7 @@ func TestReadme(t *testing.T) {
 		}
 		var want []string
 		for line := range strings.Lines(body) {
-			if c := cells(line); len(c) > 5 && strings.HasSuffix(c[3], " gaps") {
+			if c := cells(line); len(c) > 5 && (strings.HasSuffix(c[3], " gaps") || c[3] == "never") {
 				if len(want) == 0 {
 					want = append(want, c[1])
 				}

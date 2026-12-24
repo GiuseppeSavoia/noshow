@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -34,7 +35,7 @@ func report(w io.Writer) error {
 		fmt.Fprintln(w, "| Rule | Wrong alarms per 1,000 arrivals | Justified alarms | Median delay | 9 in 10 within | Silences missed |")
 		fmt.Fprintln(w, "|---|---|---|---|---|---|")
 		row := func(name string, r *result) {
-			fmt.Fprintf(w, "| %s | %.2f | %d | %.2f gaps | %.2f gaps | %d of %d |\n", name, r.wrongPer1000(), r.justified, r.delay(0.5), r.delay(0.9), r.blind, stops)
+			fmt.Fprintf(w, "| %s | %.2f | %d | %s | %s | %d of %d |\n", name, r.wrongPer1000(), r.justified, gaps(r.delay(0.5)), gaps(r.delay(0.9)), r.blind, stops)
 		}
 		row("**noshow**", ours)
 		verdict := "better"
@@ -62,11 +63,18 @@ func report(w io.Writer) error {
 	for _, v := range []string{"better", "equal", "worse"} {
 		fmt.Fprintf(w, "- %s on %d data sets out of %d: %s\n", v, len(verdicts[v]), len(sources), cmp.Or(strings.Join(verdicts[v], ", "), "none"))
 	}
-	fmt.Fprintf(w, "\n## A quarter of the keys stop at once\n\nAll keys together, %d times each. Numbers are means over the draws, delays are over all keys that were found.\n\n", draws)
+	fmt.Fprintf(w, "\n## A quarter of the keys stop at once\n\nAll keys together, %d times each. Numbers are means over the draws, delays are over all keys that stopped.\n\n", draws)
 	fmt.Fprintln(w, "| Data | Keys that stop | Found | Median delay | 9 in 10 within | Healthy keys accused | Separate alarms |")
 	fmt.Fprintln(w, "|---|---|---|---|---|---|---|")
 	fmt.Fprint(w, strings.Join(crowds, ""))
 	return nil
+}
+
+func gaps(d float64) string {
+	if math.IsInf(d, 1) {
+		return "never"
+	}
+	return fmt.Sprintf("%.2f gaps", d)
 }
 
 func crowd(name string, keys []keyed, past [][]*past) string {
@@ -92,8 +100,8 @@ func crowd(name string, keys []keyed, past [][]*past) string {
 		alarms = append(alarms, float64(o.alarms))
 	}
 	slices.Sort(alarms)
-	r := result{delays: sum.delays}
-	return fmt.Sprintf("| %s | %.1f of %.1f | %.1f%% | %.2f gaps | %.2f gaps | %.2f of %.1f | %.0f (median), %.0f (worst) |\n", name,
+	r := result{delays: sum.delays, blind: sum.stopped - sum.found}
+	return fmt.Sprintf("| %s | %.1f of %.1f | %.1f%% | %s | %s | %.2f of %.1f | %.0f (median), %.0f (worst) |\n", name,
 		float64(sum.stopped)/draws, float64(sum.stopped+sum.healthy)/draws, 100*float64(sum.found)/float64(max(1, sum.stopped)),
-		r.delay(0.5), r.delay(0.9), float64(sum.accused)/draws, float64(sum.healthy)/draws, alarms[len(alarms)/2], alarms[len(alarms)-1])
+		gaps(r.delay(0.5)), gaps(r.delay(0.9)), float64(sum.accused)/draws, float64(sum.healthy)/draws, alarms[len(alarms)/2], alarms[len(alarms)-1])
 }

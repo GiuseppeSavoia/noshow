@@ -28,11 +28,11 @@ When a backup stops running there is no error, no row, no log line: nothing to q
 
 ## Try it
 
-Start with the past. Would it have noticed? Give it any file with lines of `time,key`; no server is needed:
+Start with the past. Would it have noticed? Give it any file with lines of `time,key`, this one or yours; no server is needed:
 
 <!-- golden: replay -->
 ```console
-$ go install github.com/GiuseppeSavoia/noshow@latest
+$ git clone https://github.com/GiuseppeSavoia/noshow && cd noshow && go install .
 $ noshow replay examples/backups.csv
 2026-10-14T05:29:55Z  missing: backup:db2, last seen 2026-10-13T03:06:14Z, it comes every 1d
 2026-10-15T03:13:13Z  back: backup:db2, 1d late
@@ -46,7 +46,7 @@ Then start the server, and add a few words to the jobs that matter:
 
 ```sh
 noshow serve &
-noshow load examples/backups.csv                    # optional: what it reads here, it need not learn
+noshow load examples/backups.csv                     # optional: what it reads here, it need not learn; it judges a minute later
 pg_dump shop > shop.sql && noshow seen backup:shop
 ```
 
@@ -60,39 +60,45 @@ db.execute_command("MISSING", "orders:*")           # ['orders:us']
 
 `noshow serve -webhook URL` posts the news as JSON, and `SUBSCRIBE missing cleared` pushes them to a client.
 
-Binaries for macOS and Linux are in the [releases](https://github.com/GiuseppeSavoia/noshow/releases).
+Binaries for macOS and Linux are in the [releases](https://github.com/GiuseppeSavoia/noshow/releases). [How to keep it running](docs/commands.md#the-server).
 
 ## How it decides
 
 - Every key has its own rhythm, learned from its last 16 gaps, and its own patience: one and a half times its worst recent delay, but at least a tenth of the gap, and at least two gaps or 75 minutes, whichever is shorter.
 - Nights and weekends are learned from six weeks of attendance. There is no calendar: a public holiday is reported, once.
 - Keys without a rhythm get a loose limit, about two and a half times their longest silence.
-- Keys with the same prefix, like `sensor:08` and `sensor:13`, are a group. Those that go silent together are one incident, not forty messages.
-- If noshow itself was down, or the laptop asleep, it says `unknown` and accuses nobody.
+- Keys with the same prefix, like `sensor:08` and `sensor:13`, are a group. Those that go silent together are one incident, in `WHY` and for the webhook. (`SUBSCRIBE` sends every key.)
+- If noshow itself was down, or the laptop asleep, it says `unknown` instead of accusing. Only dates that you set yourself, with `WITHIN` or `BY`, are not extended.
 
 `WHY key` shows the numbers behind every answer. All the rules are in [docs/rules.md](docs/rules.md).
 
 ## Does it work?
 
-We froze the rules, downloaded seven public data sets, and ran the exam once. The rivals are three simple rules that were allowed to cheat: each got the best threshold for that very data. The table shows how long it took to notice that a key had stopped (median, in usual gaps) when each rival raised no more false alarms than noshow.
+We froze the rules, downloaded seven public data sets, and ran an exam once. The rivals are three simple rules that were allowed to cheat: each got the best threshold for that very data. We made 400 silences in each data set. The table shows how long it took to notice half of them, in usual gaps, when each rival raised no more false alarms than noshow.
 
 | Data | False alarms of noshow, per 1,000 arrivals | noshow | k × usual gap | k × longest gap | mean + k·σ | noshow is |
 |---|---|---|---|---|---|---|
-| Euro exchange rates (`ecb`) | 6.03 | 0.10 | 2.07 | 4.20 | 2.23 | better |
-| Weather stations (`weather`) | 3.53 | 1.25 | 2.07 | 10.02 | 3.88 | better |
-| A web comic (`xkcd`) | 5.49 | 0.10 | 0.55 | 1.10 | 0.52 | better |
-| Air monitors (`pm25`) | 4.37 | 0.10 | 0.00 | 1.08 | 0.11 | equal |
-| Linux releases (`linux`) | 105.26 | 0.17 | 1.53 | 0.20 | 0.46 | equal |
-| Ocean buoys (`buoys`) | 0.05 | 2.00 | 6.04 | 1.08 | 0.78 | worse |
-| Rust releases (`rust`) | 10.41 | 3.00 | 2.56 | 5.51 | 1.19 | worse |
+| Euro exchange rates (`ecb`) | 6.03 | 0.10 | 2.02 | 4.02 | 2.17 | better |
+| Weather stations (`weather`) | 3.53 | 1.25 | 2.02 | never | 4.01 | better |
+| A web comic (`xkcd`) | 5.49 | 0.10 | 0.50 | 1.01 | 0.51 | better |
+| Air monitors (`pm25`) | 4.37 | 0.10 | 0.00 | 1.01 | 0.11 | equal |
+| Linux releases (`linux`) | 105.26 | 0.17 | 1.50 | 0.18 | 0.46 | equal |
+| Ocean buoys (`buoys`) | 0.05 | 2.00 | 6.03 | 37.13 | 0.75 | worse |
+| Rust releases (`rust`) | 10.41 | 3.00 | 2.50 | 5.52 | 1.17 | worse |
 
-So: it helps most when things pause at night or on weekends, and least when they are irregular. The [protocol](exam/PROTOCOL.md) was written first; the [full results](exam/RESULTS.md) include what each rule missed altogether.
+- It helps most when things pause at night or on weekends.
+- It is slower than the best rival on fast, regular data, because it always waits for two more beats (buoys), and on irregular releases (Rust).
+- Four of these sources (`ecb`, `xkcd`, `pm25`, `rust`) know the day and not the hour. There, 0.10 is simply noshow's least patience.
+- Half is not all. On the weather stations the slowest tenth took noshow 14 gaps, and `k × usual gap` only 2, with fewer false alarms.
+- When a quarter of 1,412 air monitors stopped at once, it was 11 incidents, not 353.
+
+The [protocol](exam/PROTOCOL.md) was written first. It also says what went wrong with the exam, and what was repaired in the rules since. All the numbers are in the [results](exam/RESULTS.md).
 
 ## Commands
 
 | | |
 |---|---|
-| `SEEN key [key ...] [AT time]` | these have arrived; with `AT`, repeating it is harmless |
+| `SEEN key [key ...] [AT time]` | these have arrived |
 | `MISSING [pattern]` | who should be here and isn't |
 | `GET key` | `ok`, `late`, `missing`, `unknown` or `learning` |
 | `WHY [key \| pattern]` | the reasons, in sentences |
@@ -118,12 +124,13 @@ HAVING now() - max(at) > max(gap);
 
 ## Limits
 
-- It needs 4 arrivals before it judges a key, and 9 before it judges strictly. For something new, use `EXPECT`.
+- It needs 4 arrivals before it judges a key, and 9 before it judges strictly; those that come close together count as one. For something new, use `EXPECT`.
 - It cannot miss a key that it has never seen.
-- One process, one file, no replicas, no TLS. It listens on the loopback address unless you set a password.
-- Nobody tells you when noshow itself is down. Watch it from another machine: `noshow ping`.
+- A short break, up to an hour or two, of a key that comes every few minutes is reported again and again.
+- One process, one file, no replicas, no TLS. For other machines it needs `-addr` and a password.
+- Nobody tells you when noshow itself is down. Watch it from [another machine](docs/commands.md#the-server).
 
-A reply means that the data is on disk. The tests cut the power of a simulated drive at any moment, and kill the real process; [docs/file.md](docs/file.md) says what is promised. With 100,000 keys noshow takes 160 MB of memory and 38 MB of disk, measured on an Apple laptop.
+A reply means that the data is on disk. The tests cut the power of a simulated drive at any moment, and kill the real process; [docs/file.md](docs/file.md) says what is promised. With 100,000 keys noshow takes about 240 MB of memory, and between 35 and 105 MB of disk (measured on an Apple laptop).
 
 ## Prior art
 
