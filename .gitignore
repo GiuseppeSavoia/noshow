@@ -1,0 +1,5 @@
+/noshow
+/dist/
+*.db
+*.db.*
+.DS_Store
