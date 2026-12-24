@@ -27,6 +27,8 @@ type core struct {
 	news   []engine.Event // what commit has not made public yet
 	notes  []string       // for people
 
+	minLog int64 // the length of a log that is not worth compacting
+
 	told map[string]int64 // the keys that the other side of the webhook believes to be missing, and the incident in which they were told
 }
 
@@ -45,7 +47,6 @@ const (
 )
 
 const (
-	minLog    = 64 << 20 // a log shorter than this is never compacted
 	slack     = time.Hour
 	namesEach = 1000 // names in one record, at most
 )
@@ -85,7 +86,7 @@ func openCore(fs store.FS, path string, clock func() int64) (c *core, err error)
 func (c *core) note(format string, a ...any) { c.notes = append(c.notes, fmt.Sprintf(format, a...)) }
 
 func newCore(fs store.FS, path string) *core {
-	return &core{fs: fs, path: path, e: engine.New(), told: map[string]int64{}}
+	return &core{fs: fs, path: path, e: engine.New(), minLog: 64 << 20, told: map[string]int64{}}
 }
 
 func (c *core) snapshot(emit func(store.Record)) {
@@ -244,9 +245,10 @@ func (c *core) tick() error {
 	return c.save()
 }
 
-// compact makes the file shorter if the log has become long.
+// compact makes the file shorter if the log has become long. It must not be called when commit has failed: it would put our file in the place
+// of one that somebody has just restored.
 func (c *core) compact() error {
-	if c.s.Log() <= max(minLog, 2*c.s.Snapshot()) {
+	if c.s.Log() <= max(c.minLog, 2*c.s.Snapshot()) {
 		return nil
 	}
 	if err := c.s.Rewrite(c.snapshot); err != nil {

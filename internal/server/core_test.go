@@ -216,6 +216,35 @@ func TestDeletedFile(t *testing.T) {
 	}
 }
 
+// TestCompact: a long log is replaced by a snapshot, but never a file that somebody else has put there.
+func TestCompact(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		b := newBench(t, Config{})
+		b.s.core.minLog = 1000
+		for i := range 300 {
+			b.now = b.now.Add(time.Second)
+			b.s.requests <- request{from: b.c, at: b.s.pulse.beat(), args: []string{"SEEN", fmt.Sprintf("a:%d", i%3)}}
+			if b.s.nextTick = b.s.core.e.Now() + minute; b.s.settle() != nil {
+				t.Fatal("it does not work at all")
+			}
+		}
+		if log := b.s.core.s.Log(); log < 5000 {
+			t.Fatalf("the log has only %d bytes", log)
+		}
+		if replaced {
+			b.fs["db"] = &memFile{b: []byte("a precious backup")}
+		}
+		b.s.nextTick = 0
+		err := b.s.settle()
+		if replaced && (err == nil || string(b.fs["db"].b) != "a precious backup") {
+			t.Errorf("the backup is gone: %v, %q", err, b.fs["db"].b[:8])
+		}
+		if !replaced && (err != nil || b.s.core.s.Log() != 0) {
+			t.Errorf("not compacted: %v, %d bytes", err, b.s.core.s.Log())
+		}
+	}
+}
+
 // TestLongNames: a record must never be longer than what can be read back.
 func TestLongNames(t *testing.T) {
 	b := newBench(t, Config{})

@@ -30,6 +30,7 @@ type client struct {
 	mu        sync.Mutex
 	changed   sync.Cond // any of the following
 	items     []any     // to be written, in order
+	messages  int       // how many of them nobody has asked for
 	unwritten int       // their size, more or less
 	flying    int       // commands that have not been answered
 	weight    int       // and their size
@@ -47,7 +48,7 @@ const (
 	maxFlying    = 1024     // commands of one client that are read ahead
 	maxWeight    = 1 << 20  // and bytes
 	maxUnwritten = 64 << 20 // bytes of replies after which no more commands are read: some clients send a long pipeline before they read
-	maxItems     = 1 << 18  // a client that does not read its messages is cut off
+	maxMessages  = 1 << 18  // a client that does not read its messages is cut off
 	writeLimit   = time.Minute
 )
 
@@ -92,10 +93,13 @@ func (c *client) send(items ...any) {
 			c.weight -= int(size)
 			continue
 		}
+		if _, ok := x.(resp.Push); ok {
+			c.messages++
+		}
 		c.items = append(c.items, x)
 		c.unwritten += length(x)
 	}
-	if len(c.items) > maxItems {
+	if c.messages > maxMessages {
 		c.shut()
 	}
 	c.changed.Broadcast()
@@ -146,7 +150,7 @@ func (c *client) write() {
 			c.changed.Wait()
 		}
 		items, closed, written := c.items, c.closed, c.unwritten
-		c.items = nil
+		c.items, c.messages = nil, 0
 		c.mu.Unlock()
 		if closed {
 			return

@@ -393,7 +393,7 @@ func TestSecretAddress(t *testing.T) {
 func TestLongPipeline(t *testing.T) {
 	s := launch(t, Config{})
 	p := dial(t, s)
-	n := 300_000
+	n := 1_000_000
 	if testing.Short() {
 		n = 100_000
 	}

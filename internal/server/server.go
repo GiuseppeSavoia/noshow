@@ -429,7 +429,10 @@ func (s *Server) tidy() error {
 	}
 	if now >= s.nextTick {
 		s.nextTick = now + tickEvery.Milliseconds()
-		if err := errors.Join(s.core.tick(), s.core.compact()); err != nil {
+		if err := s.core.tick(); err != nil {
+			return err
+		}
+		if err := s.core.compact(); err != nil {
 			return err
 		}
 		s.printNotes()

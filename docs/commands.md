@@ -26,7 +26,7 @@ noshow speaks the Redis protocol, RESP2 and RESP3, on port 6674. Names of comman
 | `INFO` | Fields and values, as in Redis. |
 | `PING [message]` | `PONG`, or the message. |
 
-`HELLO`, `AUTH`, `SELECT 0`, `CLIENT ID`, `GETNAME`, `SETNAME` and `SETINFO`, `COMMAND`, `ECHO`, `MULTI`, `EXEC`, `DISCARD`, `UNSUBSCRIBE` and `QUIT` are there because client libraries use them. A transaction can have 100,000 commands and 8 MB, and among them 100 that look at all keys.
+`HELLO`, `AUTH`, `SELECT 0`, `CLIENT ID`, `GETNAME`, `SETNAME` and `SETINFO`, `COMMAND`, `ECHO`, `MULTI`, `EXEC`, `DISCARD`, `UNSUBSCRIBE` and `QUIT` are there because client libraries use them. A transaction can have 100,000 commands and 8 MB, and among them 100 that look at all keys. A pipeline can be as long as you like, but when 64 MB of replies are waiting to be read, noshow does not read on.
 
 ## The words
 

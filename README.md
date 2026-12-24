@@ -92,7 +92,7 @@ We froze the rules, downloaded seven public data sets, and ran an exam once. The
 - Half is not all. On the weather stations the slowest tenth took noshow 14 gaps, and `k × usual gap` only 2, with fewer false alarms.
 - When a quarter of 1,412 air monitors stopped at once, it was 11 incidents, not 353.
 
-The [protocol](exam/PROTOCOL.md) was written first. It also says what went wrong with the exam, and what was repaired in the rules since. All the numbers are in the [results](exam/RESULTS.md).
+The [protocol](exam/PROTOCOL.md) was written first. Two things happened after the exam, and it tells about both. Two mistakes in the scoring were corrected, and the table has the [corrected numbers](exam/RESULTS.md) for the frozen rules. Then some rules were repaired, by somebody who had seen these results. So **for version 0.1.0 this is no longer an exam**; its [numbers](exam/RESULTS-v0.1.0.md) are almost the same.
 
 ## Commands
 
