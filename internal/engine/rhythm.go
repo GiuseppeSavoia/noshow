@@ -27,8 +27,8 @@ const (
 	burst      = 10          // so are arrivals within a tenth of the usual gap, and a run followed by a silence ten times its length
 	clockSlack = 75 * minute // clocks move by an hour twice a year, and people are not clocks
 	maxHiccups = 8
-	maxLost    = 3 // more lost turns than this among 16: it has no rhythm
-	sheetHours = 512
+	maxLost    = 3    // more lost turns than this among 16: it has no rhythm
+	sheetHours = 1024 // six weeks: a pause is still known after three weeks of holidays
 )
 
 type mood int8
@@ -54,18 +54,18 @@ type turn struct {
 
 // rhythm is what noshow remembers about one key, and what it expects from it.
 type rhythm struct {
-	turns   []turn    // the newest maxTurns, oldest first
-	last    int64     // the newest arrival
-	born    int64     // the first arrival ever
-	run     int64     // where the current run of close arrivals began
-	runLen  int       // how many they are
-	sheet   [8]uint64 // attendance: one bit for each of the last 512 hours, 1 = it came in that hour
-	sheetAt int64     // the newest hour on the sheet
-	hiccups []int64   // when it last came back by itself, soon after being called missing
-	steady  bool      // it has had a rhythm before
-	assumed int64     // an arrival that may have come while nobody was listening; 0 = none
-	skipped int       // how many turns were assumed in a row
-	doubt   doubt     // whether it may have come without being heard, see blind.go
+	turns   []turn                  // the newest maxTurns, oldest first
+	last    int64                   // the newest arrival
+	born    int64                   // the first arrival ever
+	run     int64                   // where the current run of close arrivals began
+	runLen  int                     // how many they are
+	sheet   [sheetHours / 64]uint64 // attendance: one bit for each of the last hours, 1 = it came in that hour
+	sheetAt int64                   // the newest hour on the sheet
+	hiccups []int64                 // when it last came back by itself, soon after being called missing
+	steady  bool                    // it has had a rhythm before
+	assumed int64                   // an arrival that may have come while nobody was listening; 0 = none
+	skipped int                     // how many turns were assumed in a row
+	doubt   doubt                   // whether it may have come without being heard, see blind.go
 
 	// What follows is derived from the above by fit.
 	mood     mood
@@ -271,13 +271,14 @@ func (k *rhythm) next(t int64) (due, slot int64) {
 	return due, 0
 }
 
-// pause looks at the same moment one and two periods ago (as far back as the key is known). If the key was silent then too, it returns the
-// beginning of the hour in which it is likely to come back; if it was not, 0.
+// pause looks at the same moment one period ago, two periods ago, and so on. If the key was silent then too, the last two times, it returns
+// the beginning of the hour in which it is likely to come back; if it was not, 0. Silences as long as a period do not count, neither for nor
+// against: a weekend is not a daily habit, and holidays are not a weekly one.
 func (k *rhythm) pause(t, period int64) int64 {
 	// Ask about the first whole hour that begins an hour, or half a usual gap, after t: nobody is that punctual.
 	from := (t + max(hour, k.gap/2) + hour - 1) / hour
 	back := int64(math.MaxInt64)
-	for i := int64(1); i <= 2; i++ {
+	for i, found := int64(1), 0; i <= 8 && found < 2; i++ {
 		h := from - i*period
 		if h <= k.born/hour || h <= k.sheetAt-sheetHours {
 			break
@@ -292,10 +293,10 @@ func (k *rhythm) pause(t, period int64) int64 {
 		for b < k.sheetAt && !k.came(b) {
 			b++
 		}
-		if i == 1 && b-a >= period {
-			return 0 // a weekend is not a daily habit, a fortnight off is not a weekly one
+		if b-a < period {
+			back = min(back, b+i*period)
+			found++
 		}
-		back = min(back, b+i*period)
 	}
 	if back == math.MaxInt64 {
 		return 0
@@ -329,7 +330,7 @@ func (k *rhythm) mark(h int64) {
 // turnPage extends the sheet up to hour h; the new hours are absences.
 func (k *rhythm) turnPage(h int64) {
 	if h-k.sheetAt >= sheetHours {
-		k.sheet = [8]uint64{}
+		clear(k.sheet[:])
 	} else {
 		for x := k.sheetAt + 1; x <= h; x++ {
 			k.sheet[x%sheetHours/64] &^= 1 << (x % 64)
