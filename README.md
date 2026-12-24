@@ -46,8 +46,10 @@ Then start the server, and add a few words to the jobs that matter:
 
 ```sh
 noshow serve &
-noshow load examples/backups.csv                     # optional: what it reads here, it need not learn; it judges a minute later
 pg_dump shop > shop.sql && noshow seen backup:shop
+
+# optional: teach it the past, so that it need not wait. It begins to judge a minute later.
+noshow load examples/backups.csv
 ```
 
 It speaks the Redis protocol, so your language has a client already:
