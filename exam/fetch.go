@@ -123,6 +123,9 @@ func checksums() error {
 			return err
 		}
 		for _, f := range files {
+			if info, err := os.Stat(f); err == nil && info.IsDir() { // the tags of Linux
+				continue
+			}
 			data, err := os.ReadFile(f)
 			if err != nil {
 				return err
