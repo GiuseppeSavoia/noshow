@@ -38,6 +38,8 @@ const (
 	fewDates   = 10          // rows of NEXT, if nobody says how many
 	fewLines   = 20          // incidents that WHY explains
 	maxQueued  = 100_000     // commands in a transaction
+	maxHeavy   = 100         // and those among them that are heavy
+	maxPattern = 1024        // bytes; keys have 255
 	minGrace   = time.Second
 	latestTime = 100 * 366 * when.Day // for a deadline; more is a typing mistake
 )
@@ -107,6 +109,9 @@ func (s *Server) execute(c *client, at int64, args []string) any {
 	case len(args) < cmd.least || cmd.most >= 0 && len(args) > cmd.most:
 		c.spoiled = true
 		return fail("wrong number of arguments for '%s', use %s", strings.ToLower(name), cmd.usage)
+	case (name == "MISSING" || name == "WHY" || name == "KEYS") && len(args) > 0 && len(args[0]) > maxPattern:
+		c.spoiled = true
+		return fail("the pattern is longer than %d bytes", maxPattern)
 	case len(c.channels) > 0 && !c.resp3 && name != "SUBSCRIBE" && name != "UNSUBSCRIBE" && name != "PING" && name != "QUIT":
 		return fail("only SUBSCRIBE, UNSUBSCRIBE, PING and QUIT are possible while waiting for messages")
 	case c.inMulti && name != "EXEC" && name != "DISCARD" && name != "MULTI" && name != "QUIT":
@@ -114,18 +119,33 @@ func (s *Server) execute(c *client, at int64, args []string) any {
 			c.spoiled = true
 			return fail("%s is not possible in a transaction", name)
 		}
-		for _, a := range args {
-			c.queuedSize += len(a)
+		queued := append([]string{name}, args...)
+		c.queuedSize += size(queued)
+		if heavy(queued) {
+			c.queuedHeavy++
 		}
-		if len(c.queued) == maxQueued || c.queuedSize > resp.MaxCommand {
+		if len(c.queued) == maxQueued || c.queuedSize > resp.MaxCommand || c.queuedHeavy > maxHeavy {
 			c.spoiled = true
 			return fail("the transaction is too long")
 		}
-		c.queued = append(c.queued, append([]string{name}, args...))
+		c.queued = append(c.queued, queued)
 		return resp.Status("QUEUED")
 	}
 	s.core.advance(at)
 	return cmd.run(s, c, at, args)
+}
+
+// heavy reports whether the reply can be as long as the list of all keys.
+func heavy(args []string) bool {
+	switch strings.ToUpper(args[0]) {
+	case "KEYS", "MISSING", "INFO", "EXEC":
+		return true
+	case "NEXT":
+		return len(args) != 2
+	case "WHY":
+		return len(args) != 2 || !glob.Literal(args[1])
+	}
+	return false
 }
 
 func unknown(name string) resp.Error {
@@ -307,7 +327,11 @@ func (s *Server) expect(_ *client, _ int64, args []string) any {
 }
 
 func (s *Server) del(_ *client, _ int64, args []string) any {
-	return s.core.do(recDelete, s.core.e.Now(), nil, args...)
+	known := slices.DeleteFunc(slices.Clone(args), func(k string) bool { _, known := s.core.e.Status(k); return !known })
+	if len(known) == 0 {
+		return 0
+	}
+	return s.core.do(recDelete, s.core.e.Now(), nil, known...)
 }
 
 func (s *Server) keys(_ *client, _ int64, args []string) any { return s.core.e.Keys(matching(args)) }
@@ -458,7 +482,7 @@ func (s *Server) discard(c *client, _ int64, _ []string) any {
 	if !c.inMulti {
 		return fail("DISCARD without MULTI")
 	}
-	c.inMulti, c.spoiled, c.queued, c.queuedSize = false, false, nil, 0
+	c.inMulti, c.spoiled, c.queued, c.queuedSize, c.queuedHeavy = false, false, nil, 0, 0
 	return resp.Status("OK")
 }
 
@@ -516,7 +540,7 @@ func (s *Server) info(_ *client, _ int64, _ []string) any {
 	section("Webhook")
 	line("webhook", map[bool]string{true: "on", false: "off"}[s.hook != nil])
 	if s.hook != nil {
-		line("webhook_pending", s.hook.pending(e))
+		line("webhook_pending", s.hook.news(s.core).size())
 		line("webhook_last_success", orNever(s.hook.succeeded))
 		line("webhook_last_error", s.hook.failure)
 	}

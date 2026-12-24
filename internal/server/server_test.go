@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -48,7 +49,7 @@ func dial(t *testing.T, s *Server) *peer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	conn.SetDeadline(time.Now().Add(2 * time.Minute))
 	return &peer{t, conn, resp.NewReader(conn), resp.NewWriter(conn)}
 }
 
@@ -149,7 +150,8 @@ func TestHTTP(t *testing.T) {
 			t.Errorf("%s: got an HTTP answer, %s", method, answer.Status)
 		}
 	}
-	for _, line := range []string{"CLIENT libcurl 8.14.1\r\nSEEN evil\r\nQUIT\r\n", "\x16\x03\x01\x02\x00\x01\r\nSEEN evil\r\n", "EHLO x\r\nSEEN evil\r\n", "Host: x\r\nSEEN evil\r\n", "WHY evil\r\nSEEN evil\r\n"} {
+	for _, line := range []string{"CLIENT libcurl 8.14.1\r\nSEEN evil\r\nQUIT\r\n", "\x16\x03\x01\x02\x00\x01\r\nSEEN evil\r\n", "EHLO x\r\nSEEN evil\r\n", "Host: x\r\nSEEN evil\r\n", "WHY evil\r\nSEEN evil\r\n",
+		"GET /\r\nSEEN evil\r\nX HTTP/1.1\r\n\r\n", "\r\n\r\nSEEN /evil HTTP/1.1\r\n\r\n"} {
 		conn, _ := net.Dial("tcp", s.Addr())
 		io.WriteString(conn, line)
 		conn.SetDeadline(time.Now().Add(5 * time.Second))
@@ -291,42 +293,160 @@ func TestWebhook(t *testing.T) {
 		t.Errorf("the second request came %v after the first", d)
 	}
 	p.ask("SEEN", "job:a")
-	s.Stop() // what is still to be told is told now
-	s.Wait()
-	if m = r.wait(t); !slices.Equal(m.Cleared, []string{"job:a"}) {
-		t.Errorf("got %+v", m)
-	}
-	s = launch(t, cfg)
-	dial(t, s).ask("EXPECT", "again", "WITHIN", "100ms")
-	r.wait(t)
 	s.Stop()
 	s.Wait()
-	s = launch(t, cfg) // it cannot know whether the other side has understood
+	s = launch(t, cfg) // what had not been told is told after the restart, and nothing else
+	if m = r.wait(t); !slices.Equal(m.Cleared, []string{"job:a"}) || m.MissingCount != 0 {
+		t.Errorf("got %+v", m)
+	}
+	dial(t, s).ask("EXPECT", "again", "WITHIN", "100ms")
 	if m = r.wait(t); !slices.Equal(m.Missing, []string{"again"}) {
 		t.Errorf("got %+v", m)
 	}
+	time.Sleep(200 * time.Millisecond)
+	s.Stop()
+	s.Wait()
+	s = launch(t, cfg)
+	time.Sleep(time.Second)
+	if len(r.news) > 0 {
+		t.Errorf("it said again what had been told: %+v", <-r.news)
+	}
 }
 
-func TestSlowReader(t *testing.T) {
+// TestOneIncidentOneMessage: forty sensors lose their gateway. They run out of patience one by one, for an hour, and later they come back one
+// by one. Nobody wants forty messages.
+func TestOneIncidentOneMessage(t *testing.T) {
+	b := newBench(t, Config{Webhook: "http://127.0.0.1:1/"})
+	rng := rand.New(rand.NewPCG(1, 2))
+	phase := make([]int, 40)
+	for i := range phase {
+		phase[i] = rng.IntN(60)
+	}
+	requests, last := 0, ""
+	minutes := func(n int, alive bool) {
+		for range n {
+			for i, p := range phase {
+				if alive && b.now.Minute() == p {
+					b.ask(fmt.Sprintf("SEEN sensor:%d", i))
+				}
+			}
+			if body, told, _ := b.s.hook.compose(b.s.core); body != nil {
+				requests++
+				told()
+				last = string(body)
+			}
+			b.wait(time.Minute)
+		}
+	}
+	minutes(20*60, true)
+	if requests != 0 {
+		t.Fatalf("%d requests although nothing has happened", requests)
+	}
+	minutes(4*60, false)
+	if requests == 0 || requests > 8 || len(b.s.core.told) != 40 {
+		t.Errorf("%d requests when they went, %d of 40 told, the last was %s", requests, len(b.s.core.told), last)
+	}
+	went := requests
+	minutes(4*60, true)
+	if requests == went || requests > went+8 || len(b.s.core.told) != 0 {
+		t.Errorf("%d requests when they came back, %d still told, the last was %s", requests-went, len(b.s.core.told), last)
+	}
+	b.ask("EXPECT solo WITHIN 1m") // something else, while nothing is known to be missing
+	minutes(3, true)
+	if !strings.Contains(last, `"missing":["solo"]`) {
+		t.Errorf("the last was %s", last)
+	}
+}
+
+// TestSecretAddress: the address of a webhook may contain a secret, and must not come out through an error.
+func TestSecretAddress(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	answers := []string{"HTTP/1.1 302 Found\r\nLocation: http://a:x/SECRET\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 404 Not Found: /SECRET\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n", "nonsense /SECRET\r\n\r\n"}
+	go func() {
+		for i := 0; ; i++ {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			conn.Read(make([]byte, 4096))
+			io.WriteString(conn, answers[i%len(answers)])
+			conn.Close()
+		}
+	}()
+	h := newWebhook("http://"+l.Addr().String()+"/SECRET", 0, 0)
+	for range answers {
+		if err := h.post(t.Context(), []byte("{}")); err == nil || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("got %v", err)
+		}
+	}
+	l.Close()
+	if err := h.post(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// TestLongPipeline: some clients send everything before they read anything.
+func TestLongPipeline(t *testing.T) {
 	s := launch(t, Config{})
-	slow, fast := dial(t, s), dial(t, s)
+	p := dial(t, s)
+	n := 300_000
+	if testing.Short() {
+		n = 100_000
+	}
+	for i := range n {
+		p.w.Command("SEEN", fmt.Sprintf("k:%d", i%5000), "AT", fmt.Sprint(1_700_000_000+i))
+	}
+	if err := p.w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for i := range n {
+		if got := p.next(); got != int64(1) {
+			t.Fatalf("reply %d: %v", i, got)
+		}
+	}
+}
+
+// TestLongReplies: a client that asks for the whole database a thousand times gets it, but one copy at a time.
+func TestLongReplies(t *testing.T) {
+	s := launch(t, Config{})
+	greedy, other := dial(t, s), dial(t, s)
 	keys := []string{"SEEN"}
 	for i := range 20000 {
 		keys = append(keys, fmt.Sprintf("a-rather-long-name-for-a-key:%d", i))
 	}
-	fast.ask(keys...)
-	for range 300 { // the answers are 200 MB, which it never reads
-		slow.w.Command("KEYS")
+	other.ask(keys...)
+	n := 1000
+	if testing.Short() {
+		n = 60
 	}
-	slow.w.Flush()
+	for range n {
+		greedy.w.Command("KEYS")
+	}
+	greedy.w.Flush()
+	time.Sleep(300 * time.Millisecond)
 	start := time.Now()
 	for range 20 {
-		if got := fast.ask("GET", keys[1]); got != "learning" {
+		if got := other.ask("GET", keys[1]); got != "learning" {
 			t.Errorf("got %v", got)
 		}
 	}
 	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("a slow client made the others wait for %v", d)
+		t.Errorf("a greedy client made the others wait for %v", d)
+	}
+	var m runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m)
+	if m.HeapAlloc > 100<<20 {
+		t.Errorf("%d MB in use", m.HeapAlloc>>20)
+	}
+	for range 30 {
+		if got, _ := greedy.next().([]any); len(got) != 20000 {
+			t.Fatalf("%d keys", len(got))
+		}
 	}
 }
 

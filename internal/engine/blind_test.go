@@ -3,6 +3,8 @@ package engine
 import (
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -111,13 +113,19 @@ func (l *life) outages(n int, gap int64, first int, r *rand.Rand) {
 	l.silent = out
 }
 
+// scale multiplies the number of simulated lives: SCALE=10 go test -v -run 'Outages|Death' gives the numbers in docs/rules.md.
+func scale() uint64 {
+	n, _ := strconv.ParseUint(os.Getenv("SCALE"), 10, 16)
+	return max(1, n)
+}
+
 // Nobody is accused of a silence that was ours.
 func TestOutagesOfOurOwnAccuseNobody(t *testing.T) {
 	total, accused := 0, 0
 	for n, h := range healthy {
 		outages, wrong := 0, 0
 		example := ""
-		for seed := range uint64(400) {
+		for seed := range 400 * scale() {
 			r := rand.New(rand.NewPCG(seed, uint64(n)))
 			l := newLife(n, r, 80)
 			l.outages(1+r.IntN(5), h.gap, 24, r)
@@ -135,6 +143,7 @@ func TestOutagesOfOurOwnAccuseNobody(t *testing.T) {
 		total += outages
 		accused += wrong
 	}
+	t.Logf("in all: %d outages, %d false accusations", total, accused)
 	if 1000*accused > 2*total {
 		t.Errorf("%d false accusations in %d outages: more than 2 in 1000", accused, total)
 	}
@@ -147,14 +156,15 @@ func describe(l []span) (s string) {
 	return s
 }
 
-// And nobody dies unnoticed because of them: neither with random outages, nor when the machine sleeps every night, nor when it is restarted all
-// the time.
+// And nobody dies unnoticed because of them: neither with random outages, nor when the machine sleeps every night or for most of the day, nor
+// when it is restarted all the time.
 func TestEveryDeathIsNoticed(t *testing.T) {
+	deaths := 0
 	for n, h := range healthy {
-		for _, how := range []string{"random outages", "asleep every night", "restarted every hour"} {
+		for _, how := range []string{"random outages", "asleep every night", "awake from 9 to 18", "restarted every hour"} {
 			var delays []float64
 			unnoticed, heard := 0, 0
-			for seed := range uint64(60) {
+			for seed := range 60 * scale() {
 				r := rand.New(rand.NewPCG(seed, 100+uint64(n)))
 				l := newLife(n, r, 60)
 				died := 30 + r.IntN(20)
@@ -167,6 +177,10 @@ func TestEveryDeathIsNoticed(t *testing.T) {
 				case "asleep every night":
 					for at := l.times[0]/day*day + 23*hour; at < end; at += day {
 						l.silent = append(l.silent, span{at, at + 8*hour})
+					}
+				case "awake from 9 to 18":
+					for at := l.times[0]/day*day + 18*hour; at < end; at += day {
+						l.silent = append(l.silent, span{at, at + 15*hour})
 					}
 				case "restarted every hour":
 					for at := l.times[0] + r.Int64N(hour); at < end; at += hour {
@@ -182,7 +196,9 @@ func TestEveryDeathIsNoticed(t *testing.T) {
 					continue // it always came while nobody was listening: there is nothing to notice
 				}
 				heard++
-				if noticed == 0 {
+				if s, _ := e.Status("key"); noticed == 0 && s == Missing {
+					delays = append(delays, 0) // it was on the list already
+				} else if noticed == 0 {
 					unnoticed++
 				} else {
 					delays = append(delays, float64(noticed-l.death)/float64(h.gap))
@@ -192,8 +208,10 @@ func TestEveryDeathIsNoticed(t *testing.T) {
 			if unnoticed > 0 {
 				t.Errorf("%s, %s: %d deaths out of %d went unnoticed", h.name, how, unnoticed, heard)
 			}
+			deaths += heard
 		}
 	}
+	t.Logf("in all: %d deaths", deaths)
 }
 
 // A backup is due at 03:00 and noshow is down from 02:00 to 04:00.

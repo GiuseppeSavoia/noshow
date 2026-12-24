@@ -45,6 +45,9 @@ func (g *group) dismiss() {
 
 // present says that k has opened a new turn at t.
 func (e *Engine) present(k *key, t int64) {
+	if e.now-t > minute { // a roll is called among those who are there, not among those who say that they were
+		return
+	}
 	g := k.group
 	if g.half == 0 && g.came > 0 && len(g.halves) >= 3 {
 		gaps := make([]int64, 0, 8)
@@ -116,11 +119,10 @@ func (e *Engine) rollCall(g *group) {
 
 // absentTooOften: given how often it was absent before, is this stretch of absences less likely than one in a hundred?
 func (k *key) absentTooOften() bool {
-	n := k.known - k.streak // rounds before this stretch
+	came, n := k.attendance()
 	if n < rollKnown || k.streak == 0 {
 		return false
 	}
-	came := bits.OnesCount64(k.record >> k.streak & (math.MaxUint64 >> (64 - n)))
 	if 4*came < 3*n {
 		return false // it misses too many rounds anyway
 	}
@@ -132,6 +134,15 @@ func (k *key) absentTooOften() bool {
 		}
 	}
 	return false
+}
+
+// attendance returns to how many rounds it came, out of those that it is known for, before the present stretch of absences.
+func (k *key) attendance() (came, rounds int) {
+	rounds = k.known - k.streak
+	if rounds <= 0 {
+		return 0, 0
+	}
+	return bits.OnesCount64(k.record >> k.streak & (math.MaxUint64 >> (64 - rounds))), rounds
 }
 
 func lowerMedian(x []int64) int64 {

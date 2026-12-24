@@ -7,7 +7,6 @@ package engine
 
 import (
 	"container/heap"
-	"math"
 	"slices"
 	"strings"
 )
@@ -36,7 +35,8 @@ type Event struct {
 	At       int64
 	Key      string
 	Missing  bool  // false: it is no longer missing, because it came or because somebody said so
-	Late     int64 // if it came: how long after it was due
+	Came     bool  // it came
+	Late     int64 // how long after it was due; not positive if it had come in time, and only the news was late
 	Incident int64
 }
 
@@ -220,7 +220,10 @@ func (e *Engine) Seen(name string, at int64) bool {
 		k.once = 0
 	}
 	if k.missing != 0 && (k.why != byDate || k.once == 0) {
-		e.tell(Event{At: at, Key: name, Late: at - k.expectedWhenLost(), Incident: k.in.id})
+		if k.why == byRhythm && at <= k.missing && e.now <= k.missing+clockSlack { // it had come in time, only the news was late
+			k.hiccups = push(k.hiccups, e.now, maxHiccups)
+		}
+		e.tell(Event{At: at, Key: name, Came: true, Late: at - k.expectedWhenLost(), Incident: k.in.id})
 		k.missing = 0
 	}
 	if k.in != nil && k.missing == 0 {
@@ -261,10 +264,14 @@ func (e *Engine) add(name string) *key {
 		e.groups[prefix] = g
 	}
 	k.group = g
-	i, _ := slices.BinarySearchFunc(g.keys, name, func(x *key, n string) int { return strings.Compare(x.name, n) })
+	i, _ := g.find(name)
 	g.keys = slices.Insert(g.keys, i, k)
 	e.keys[name] = k
 	return k
+}
+
+func (g *group) find(name string) (int, bool) {
+	return slices.BinarySearchFunc(g.keys, name, func(x *key, n string) int { return strings.Compare(x.name, n) })
 }
 
 // groupOf returns the name up to its last colon. Keys without one form a group of their own, with an empty name.
@@ -285,7 +292,8 @@ func (e *Engine) Delete(name string) bool {
 	e.set(&k.timer, 0)
 	delete(e.keys, name)
 	g := k.group
-	g.keys = slices.DeleteFunc(g.keys, func(x *key) bool { return x == k })
+	i, _ := g.find(name)
+	g.keys = slices.Delete(g.keys, i, i+1)
 	if len(g.keys) == 0 {
 		e.set(&g.timer, 0)
 		delete(e.groups, g.name)
@@ -366,6 +374,10 @@ func (e *Engine) Blind(to int64) {
 		e.set(&g.timer, 0)
 	}
 	for _, k := range e.keys {
+		if k.missing == 0 && k.once != 0 { // there is no next turn to wait for, but those who can say that it came must have the time to do so
+			k.hold = max(k.hold, end)
+			e.schedule(k)
+		}
 		if k.missing != 0 || k.count == 0 && k.every == 0 {
 			continue
 		}
@@ -398,10 +410,9 @@ func (k *key) excusedByHand() bool {
 // An incident gathers the keys of one group that may have gone silent for the same reason: when it was opened, all of them were already
 // silent. From the outside, a holiday and a dead feed look the same, so both are incidents.
 type incident struct {
-	id       int64
-	opened   int64
-	from, to int64 // they all went silent between these two moments
-	keys     map[*key]bool
+	id     int64
+	opened int64
+	keys   map[*key]bool
 }
 
 func (e *Engine) goMissing(k *key, since int64, why cause) {
@@ -421,7 +432,7 @@ func (e *Engine) assign(k *key, since int64) {
 		}
 	}
 	e.lastID++
-	i := &incident{id: e.lastID, opened: since, to: math.MaxInt64, keys: map[*key]bool{}}
+	i := &incident{id: e.lastID, opened: since, keys: map[*key]bool{}}
 	k.group.open = append(k.group.open, i)
 	i.join(k)
 	for _, x := range k.group.keys { // those who are late at that moment probably have the same reason
@@ -434,10 +445,6 @@ func (e *Engine) assign(k *key, since int64) {
 func (i *incident) join(k *key) {
 	i.keys[k] = true
 	k.in = i
-	i.from = max(i.from, k.last)
-	if due := k.expected(); due > k.last {
-		i.to = min(i.to, due)
-	}
 }
 
 func (e *Engine) leave(k *key) {

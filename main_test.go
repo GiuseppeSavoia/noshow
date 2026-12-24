@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -183,6 +184,35 @@ func TestCommandLine(t *testing.T) {
 	}
 	if code, _, errs := ask(t, ""); code != 2 || errs != help {
 		t.Errorf("without arguments: %d %q", code, errs)
+	}
+}
+
+// TestHangUp: closing the terminal ends the server in good order, unless it was started with nohup.
+func TestHangUp(t *testing.T) {
+	p := start(t, filepath.Join(t.TempDir(), "noshow.db"))
+	p.Process.Signal(syscall.SIGHUP)
+	if err := p.Wait(); err != nil {
+		t.Errorf("after SIGHUP: %v", err)
+	}
+	signal.Ignore(syscall.SIGHUP) // the child inherits this, as with nohup
+	defer signal.Reset(syscall.SIGHUP)
+	p = start(t, filepath.Join(t.TempDir(), "noshow.db"))
+	p.Process.Signal(syscall.SIGHUP)
+	time.Sleep(300 * time.Millisecond)
+	if l, err := connect(p.addr); err != nil {
+		t.Error("it does not survive the end of the terminal")
+	} else {
+		l.conn.Close()
+	}
+}
+
+func TestSecretsAreNotPrinted(t *testing.T) {
+	t.Setenv("NOSHOW_WEBHOOK", "https://hooks.example.com/SECRET")
+	t.Setenv("NOSHOW_PASSWORD", "SECRET")
+	for _, line := range []string{"serve -h", "serve -prot 7000", "serve x", "serve -addr nowhere", "help"} {
+		if _, out, errs := ask(t, "", strings.Fields(line)...); strings.Contains(out+errs, "SECRET") {
+			t.Errorf("noshow %s prints a secret", line)
+		}
 	}
 }
 

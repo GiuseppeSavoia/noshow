@@ -43,12 +43,24 @@ func (e *Engine) Why(name string) []string {
 	case Missing:
 		first = fmt.Sprintf("missing since %s, for %s", Clock(k.missing), dur(e.now-k.missing))
 	case Learning:
-		first = fmt.Sprintf("learning: %s so far, its silence means something after %d", plural(k.count, "arrival"), firstGaps+1)
-		if len(k.turns) > firstGaps {
+		turns := int64(len(k.turns))
+		switch {
+		case turns > firstGaps && k.last-k.born < minAge:
 			first = "learning: it has been known for less than a minute"
+		case turns > firstGaps:
+			first = "learning: too many of its arrivals may have been lost while noshow was not listening"
+		case turns < k.count:
+			first = fmt.Sprintf("learning: %s so far on %s, its silence means something after %d", plural(k.count, "arrival"), plural(turns, "occasion"), firstGaps+1)
+		default:
+			first = fmt.Sprintf("learning: %s so far, its silence means something after %d", plural(k.count, "arrival"), firstGaps+1)
 		}
 	case Unknown:
 		d := e.deaf[len(e.deaf)-1]
+		for _, x := range e.deaf { // the longest since it came last
+			if x.to > k.last && (d.to <= k.last || x.to-x.from > d.to-d.from) {
+				d = x
+			}
+		}
 		first = fmt.Sprintf("unknown: noshow was not listening from %s to %s, so an arrival may have been lost", Clock(d.from), Clock(d.to))
 	case Late:
 		first = fmt.Sprintf("late: it was expected by %s, %s; missing after %s", Clock(due), ago(e.now-due), Clock(limit))
@@ -86,8 +98,8 @@ func (k *key) habits() []string {
 	case byHand:
 		return []string{fmt.Sprintf("set by hand: EXPECT %s EVERY %s GRACE %s", k.name, compact(k.every), compact(k.grace))}
 	case byRoll:
-		came := k.known - k.streak
-		return []string{fmt.Sprintf("it has no rhythm of its own, but it came to %d of the last %d rounds of %s before this one", came, came, pattern(k.group.name)),
+		came, rounds := k.attendance()
+		return []string{fmt.Sprintf("it has no rhythm of its own, but it came to %d of the last %d rounds of %s before this one", came, rounds, pattern(k.group.name)),
 			fmt.Sprintf("the roll was called at %s and it was not there", Clock(k.missing))}
 	}
 	c := k.conduct()
@@ -101,14 +113,24 @@ func (k *key) habits() []string {
 		}
 		return []string{rhythm, fmt.Sprintf("patience: %s, %s", dur(k.patience), k.whyPatience(c))}
 	}
-	return []string{fmt.Sprintf("it has no clear rhythm: its last %d gaps go from %s to %s", c.gaps, dur(c.shortest), dur(c.longest)),
+	what := "it has no clear rhythm"
+	if k.mood == moodYoung {
+		what = "it is too new to have a rhythm"
+	}
+	gaps := fmt.Sprintf("its last %d gaps go from %s to %s", c.gaps, dur(c.shortest), dur(c.longest))
+	if c.pauses > 0 {
+		gaps += ", usual pauses excluded"
+	}
+	return []string{what + ": " + gaps,
 		fmt.Sprintf("patience: about %s of silence, because its longest was %s", dur(k.deadline()-k.base()), dur(c.longest))}
 }
 
 func (k *key) whyPatience(c conduct) string {
 	switch p := k.patience; {
 	case c.gaps < enoughSlow || c.gaps < enough && k.gap < week:
-		return "a whole gap, because this rhythm is new"
+		return "a lot, because this rhythm is new"
+	case c.gaps < enough:
+		return "doubled, because this rhythm has been seen only a few times"
 	case c.hiccups > 0:
 		return fmt.Sprintf("doubled for each of the %d times it came back by itself in the last week", c.hiccups)
 	case p == k.gap && p > clockSlack:

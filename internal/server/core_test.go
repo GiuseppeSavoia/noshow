@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GiuseppeSavoia/noshow/internal/engine"
 	"github.com/GiuseppeSavoia/noshow/internal/store"
@@ -73,7 +74,7 @@ func TestReplay(t *testing.T) {
 		r := rand.New(rand.NewPCG(seed, 9))
 		fs := memory{}
 		now := start
-		c, _, err := openCore(fs, "db", at(now))
+		c, err := openCore(fs, "db", at(now))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,8 +104,14 @@ func TestReplay(t *testing.T) {
 				from := now
 				now += r.Int64N(40 * pace)
 				c.blind(from, now)
+			case what < 79:
+				missing := c.e.Missing(func(string) bool { return true })
+				if n := len(missing); n > 0 {
+					c.do(recTold, now, []int64{int64(step)}, missing[:1+r.IntN(n)]...)
+				}
+				c.do(recUntold, now, nil, pick())
 			case what < 80:
-				if _, err := c.tick(); err != nil {
+				if err := c.tick(); err != nil {
 					t.Fatal(err)
 				}
 			case what < 81:
@@ -123,7 +130,7 @@ func TestReplay(t *testing.T) {
 				continue
 			}
 			// The power goes now. What was told must be in the file.
-			again := &core{e: engine.New()}
+			again := newCore(fs, "db")
 			if torn, err := store.Load(fs, "db", func(r store.Record) error { _, err := again.apply(r); return err }); err != nil || torn > 0 {
 				t.Fatalf("seed %d, step %d: %v, %d torn", seed, step, err, torn)
 			}
@@ -136,7 +143,7 @@ func TestReplay(t *testing.T) {
 				}
 			}
 			again.advance(c.e.Now())
-			if a, b := state(c.e), state(again.e); a != b {
+			if a, b := state(c.e)+fmt.Sprint(c.told), state(again.e)+fmt.Sprint(again.told); a != b {
 				t.Fatalf("seed %d, step %d: the file does not say what the memory does\n%s\n%s", seed, step, a, b)
 			}
 		}
@@ -148,9 +155,9 @@ func TestReplay(t *testing.T) {
 
 func TestOpenAgain(t *testing.T) {
 	fs := memory{}
-	c, notes, err := openCore(fs, "db", at(start))
-	if err != nil || len(notes) != 1 || notes[0] != "db is new, it knows no keys yet" {
-		t.Fatalf("%q %v", notes, err)
+	c, err := openCore(fs, "db", at(start))
+	if err != nil || len(c.notes) != 1 || c.notes[0] != "db is new, it knows no keys yet" {
+		t.Fatalf("%q %v", c.notes, err)
 	}
 	for i := range int64(20) {
 		c.do(recSeen, start+i*minute, []int64{start + i*minute}, "a")
@@ -159,37 +166,126 @@ func TestOpenAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs["db"].b = append(fs["db"].b, "the beginning of a record"...)
-	c, notes, err = openCore(fs, "db", at(start+100*minute))
-	want := []string{"the last write was interrupted: 25 bytes that nobody had been promised are gone", "nobody was listening from 2026-01-05T00:19:00Z to 2026-01-05T01:40:00Z"}
-	if err != nil || !slices.Equal(notes, want) {
-		t.Fatalf("%q %v", notes, err)
+	c, err = openCore(fs, "db", at(start+100*minute))
+	want := []string{"the last 25 bytes of db make no sense, probably because a write was interrupted: they are gone", "nobody was listening from 2026-01-05T00:19:00Z to 2026-01-05T01:40:00Z"}
+	if err != nil || !slices.Equal(c.notes, want) {
+		t.Fatalf("%q %v", c.notes, err)
 	}
 	if s, _ := c.e.Status("a"); s != engine.Unknown {
 		t.Errorf("a is %s", s)
 	}
 	c.close()
-	if _, _, err := openCore(fs, "db", at(start-day)); err == nil || !strings.Contains(err.Error(), "the system clock says 2026-01-04T00:00:00Z, but db was written at 2026-01-05T01:40:00Z") {
+	if _, err := openCore(fs, "db", at(start-day)); err == nil || !strings.Contains(err.Error(), "the system clock says 2026-01-04T00:00:00Z, but the last record of db was written at 2026-01-05T01:40:00Z: one of the two is wrong. If it is the record, start from a backup, or wait until 2026-01-05T00:40:00Z") {
 		t.Errorf("a clock that went back by a day: %v", err)
 	}
-	if c, _, err = openCore(fs, "db", at(start+99*minute)); err != nil || c.e.Now() != start+100*minute {
+	if c, err = openCore(fs, "db", at(start+99*minute)); err != nil || c.e.Now() != start+100*minute {
 		t.Errorf("a clock that went back by a minute: %v", err)
 	}
 }
 
 func TestDeletedFile(t *testing.T) {
-	fs := memory{}
-	c, _, _ := openCore(fs, "db", at(start))
-	c.do(recSeen, start, []int64{start}, "a")
-	delete(fs, "db")
-	if note, err := c.tick(); err != nil || note != "db had been deleted, it has been written again" {
-		t.Fatalf("%q %v", note, err)
+	const note = "db had been deleted, it has been written again"
+	for _, how := range []string{"tick", "commit", "close"} {
+		fs := memory{}
+		c, _ := openCore(fs, "db", at(start))
+		c.notes = nil
+		c.do(recSeen, start, []int64{start}, "a")
+		c.commit()
+		delete(fs, "db")
+		c.do(recSeen, start, []int64{start}, "b")
+		var err error
+		switch how {
+		case "tick":
+			err = c.tick()
+		case "commit":
+			_, err = c.commit()
+		case "close":
+			err = c.close()
+		}
+		if err != nil || !slices.Equal(c.notes, []string{note}) {
+			t.Fatalf("%s: %q %v", how, c.notes, err)
+		}
+		again, err := openCore(fs, "db", at(start))
+		if err != nil || again.e.Len() != 2 {
+			t.Fatalf("%s: %v", how, err)
+		}
+		fs["db"].b = fs["db"].b[:20]
+		if again.tick() == nil {
+			t.Errorf("%s: somebody else's file was written to", how)
+		}
 	}
-	again, _, err := openCore(fs, "db", at(start))
-	if err != nil || again.e.Len() != 1 {
-		t.Fatalf("%v", err)
+}
+
+// TestLongNames: a record must never be longer than what can be read back.
+func TestLongNames(t *testing.T) {
+	b := newBench(t, Config{})
+	b.ask("SEEN before")
+	long := []string{"DEL"}
+	for range 20 {
+		long = append(long, strings.Repeat("x", 60000))
 	}
-	fs["db"] = &memFile{}
-	if _, err := again.tick(); err == nil {
-		t.Error("somebody else's file was overwritten")
+	b.s.requests <- request{from: b.c, at: b.s.pulse.beat(), args: append(long, "before")}
+	b.settle()
+	if got := b.heard(b.c); got != "1" {
+		t.Errorf("got %s", got)
 	}
+	b.expect("SEEN after", "1")
+	b.restart(Config{Path: "db", clock: b.s.cfg.clock})
+	b.expect("KEYS", "[after]")
+}
+
+// TestClockBehindTheFile: a machine without a clock of its own starts twenty minutes ago.
+func TestClockBehindTheFile(t *testing.T) {
+	b := newBench(t, Config{})
+	b.wait(40 * time.Minute)
+	b.ask("SEEN other")
+	b.s.core.close()
+	b.now = b.now.Add(-20 * time.Minute)
+	b.restart(Config{Path: "db", clock: b.s.cfg.clock})
+	if !strings.Contains(b.ask("INFO"), "clock_behind_ms:1200000") {
+		t.Error("INFO does not say that the clock is behind")
+	}
+	b.expect("EXPECT job WITHIN 10m", "2026-01-05T00:50:00Z")
+	b.now = b.now.Add(5 * time.Second)
+	b.expect("SEEN job", "1")
+	b.wait(time.Hour)
+	b.expect("MISSING", "[]")
+}
+
+// FuzzApply: a file whose checksums are right may still contain nonsense. It is refused, or it makes sense enough to work with.
+func FuzzApply(f *testing.F) {
+	e := engine.New()
+	for i := range int64(12) {
+		e.Advance(start + i*day)
+		e.Seen("a:1", start+i*day)
+		e.Seen("a:2", start+i*day)
+	}
+	e.ExpectBy("b", start+20*day)
+	e.Advance(start + 13*day)
+	var saved [][]byte // the engine, then the group a, then its keys, then the others
+	e.Save(func(b []byte) { saved = append(saved, bytes.Clone(b)); f.Add(byte(recState), bytes.Clone(b)) })
+	f.Add(byte(recSeen), record(recSeen, start, []int64{start}, "a:1", "x").Body)
+	f.Add(byte(recEvery), record(recEvery, start, []int64{day, hour}, "a:1").Body)
+	f.Add(byte(recBlind), record(recBlind, start, nil).Body)
+	f.Fuzz(func(t *testing.T, kind byte, body []byte) {
+		c := newCore(nil, "")
+		for _, b := range saved[:2] {
+			if err := c.e.Load(b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := c.apply(store.Record{Kind: kind, Body: body}); err != nil {
+			return
+		}
+		now := c.e.Now()
+		if now > start+1000*day {
+			return
+		}
+		c.e.Advance(now + day)
+		c.e.Seen("a:1", now+day)
+		c.e.Blind(now + 2*day)
+		c.e.Why("a:1")
+		c.e.Delete("a:1")
+		c.e.Advance(now + 400*day)
+	})
 }

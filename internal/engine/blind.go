@@ -96,8 +96,8 @@ func (k *rhythm) excused(now int64) bool {
 	return true
 }
 
-// standStill is for keys without a rhythm: their patience does not run while nobody listens. If the silence was long enough to hide an
-// arrival, they also get some fresh patience.
+// standStill is for keys without a rhythm: their patience does not run while nobody listens. If that was for long enough to hide an arrival,
+// they also get some fresh patience, but only once until they come.
 func (k *rhythm) standStill(from, to int64) bool {
 	if k.deadline() <= from {
 		return false
@@ -106,7 +106,7 @@ func (k *rhythm) standStill(from, to int64) bool {
 	length := to - max(from, base)
 	hidden := length >= k.gap/2
 	assumed := base + length
-	if hidden {
+	if hidden && k.skipped < math.MaxInt16 {
 		assumed = max(assumed, to+2*k.gap-(k.deadline()-base))
 		k.skipped = math.MaxInt16
 	}
@@ -119,7 +119,8 @@ func (k *rhythm) standStill(from, to int64) bool {
 // before it can be trusted.
 func (k *rhythm) isTheAssumedOne(t int64) bool {
 	if k.mood != moodRegular {
-		return k.skipped < math.MaxInt16
+		gap := t - k.turns[len(k.turns)-1].at
+		return k.skipped < math.MaxInt16 || 4*abs(gap-k.gap) <= k.gap // it came as it always does: nothing was lost
 	}
 	return k.skipped == 1 && t-k.assumed <= (k.due-k.assumed)/2
 }

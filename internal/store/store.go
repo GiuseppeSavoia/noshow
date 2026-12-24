@@ -269,6 +269,9 @@ func (s *Store) fill(snapshot func(emit func(Record))) error {
 
 // Append adds a record to what the next Commit will write.
 func (s *Store) Append(r Record) {
+	if len(r.Body) > maxBody {
+		panic("store: Load would not read a record as long as this") // better now than after the next restart
+	}
 	s.pending = appendRecord(s.pending, s.id, s.size+int64(len(s.pending)), r)
 }
 
@@ -281,10 +284,14 @@ func (s *Store) Vouch() {
 // Pending reports whether there is anything to commit.
 func (s *Store) Pending() bool { return len(s.pending) > 0 }
 
-// Commit writes what was appended, and returns when it is safely on disk.
+// Commit writes what was appended, and returns when it is safely on disk. If somebody has deleted the file, the error is os.ErrNotExist, and
+// Rewrite puts things right.
 func (s *Store) Commit() error {
 	if len(s.pending) == 0 {
 		return nil
+	}
+	if err := s.check(); err != nil {
+		return err
 	}
 	if _, err := s.file.WriteAt(s.pending, s.size); err != nil {
 		return err
@@ -315,17 +322,24 @@ func (s *Store) Rewrite(snapshot func(emit func(Record))) error {
 func (s *Store) Snapshot() int64 { return s.snapshot }
 func (s *Store) Log() int64      { return s.size - s.snapshot }
 
-// ErrReplaced means that there is another file with the name of this one.
+// ErrReplaced means that the file is not the one that was being written: somebody has put another in its place, or copied one over it.
 var ErrReplaced = errors.New("it has been replaced while noshow was using it: stop noshow first")
 
-// Check makes sure that the file is still where it was: otherwise everything would be written to a file that nobody will find. If it has been
-// deleted, the error is os.ErrNotExist, and Rewrite puts things right.
-func (s *Store) Check() error {
+// check makes sure that the file is still there, and as it was left. Otherwise what is written would never be found, or would spoil a backup
+// that somebody has just restored.
+func (s *Store) check() error {
 	same, err := s.fs.Same(s.path, s.file)
-	if err == nil && !same {
+	if err != nil {
+		return err
+	}
+	size, err := s.file.Size()
+	if err != nil {
+		return err
+	}
+	if !same || size != s.size {
 		return fmt.Errorf("%s: %w", s.path, ErrReplaced)
 	}
-	return err
+	return nil
 }
 
 // Close closes the file. What was not committed is lost.

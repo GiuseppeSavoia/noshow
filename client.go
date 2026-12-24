@@ -14,7 +14,7 @@ import (
 
 const (
 	connectTime = 2 * time.Second
-	replyTime   = 10 * time.Second // whatever happens, a cron job is not held up for longer
+	replyTime   = 10 * time.Second // in all: whatever happens, a cron job is not held up for longer
 )
 
 // refusal is an error that the server has answered with.
@@ -34,6 +34,7 @@ func connect(addr string) (*line, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nobody answers at %s, start it with: noshow serve", addr)
 	}
+	conn.SetDeadline(time.Now().Add(replyTime - connectTime))
 	l := &line{conn, resp.NewReader(conn), resp.NewWriter(conn)}
 	if password := os.Getenv("NOSHOW_PASSWORD"); password != "" {
 		if _, err := l.ask("AUTH", password); err != nil && err.Error() != "this server has no password" {
@@ -45,7 +46,6 @@ func connect(addr string) (*line, error) {
 }
 
 func (l *line) ask(args ...string) (any, error) {
-	l.conn.SetDeadline(time.Now().Add(replyTime))
 	l.w.Command(args...)
 	if err := l.w.Flush(); err != nil {
 		return nil, l.lost(err)

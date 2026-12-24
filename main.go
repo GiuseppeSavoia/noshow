@@ -102,7 +102,7 @@ func serve(args []string, out, errs io.Writer) error {
 	f.SetOutput(errs)
 	f.StringVar(&cfg.Addr, "addr", address(), "where to listen")
 	f.StringVar(&cfg.Path, "db", "noshow.db", "the file that remembers everything")
-	f.StringVar(&cfg.Webhook, "webhook", os.Getenv("NOSHOW_WEBHOOK"), "a `URL` that is told who is missing, with a POST in JSON")
+	f.StringVar(&cfg.Webhook, "webhook", "", "a `URL` that is told who is missing, with a POST in JSON (or NOSHOW_WEBHOOK)")
 	f.Func("forget", "delete keys that have been silent for this `long`, if nothing is expected of them (default 400d)", func(s string) (err error) {
 		cfg.Forget, err = when.ParseDuration(s)
 		return err
@@ -111,15 +111,21 @@ func serve(args []string, out, errs io.Writer) error {
 	if err := f.Parse(args); err != nil {
 		return flag.ErrHelp
 	}
+	if cfg.Webhook == "" { // not as the default of the flag, or the help would print it, and it may contain a secret
+		cfg.Webhook = os.Getenv("NOSHOW_WEBHOOK")
+	}
 	if f.NArg() > 0 {
 		return fmt.Errorf("serve does not know what to do with '%s'", f.Arg(0))
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	if !signal.Ignored(syscall.SIGHUP) { // nohup
+		signal.Notify(signals, syscall.SIGHUP)
 	}
 	s, err := server.Start(cfg)
 	if err != nil {
 		return err
 	}
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		<-signals
 		signal.Stop(signals) // the second time, do not wait

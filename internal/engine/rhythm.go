@@ -16,7 +16,7 @@ const (
 	year   = 365 * day
 )
 
-// Every number that the rhythm depends on. docs/rules.md says where they come from and what happens when they are bent.
+// Every number that the rhythm depends on. docs/rules.md explains them.
 const (
 	maxTurns   = 17          // turns remembered: 16 gaps, three weeks of weekdays or four years of quarters
 	enough     = 8           // gaps before a key is judged strictly: a daily key must have seen a weekend
@@ -25,6 +25,7 @@ const (
 	minAge     = minute      // younger than this, a key may be a single burst
 	sameTurn   = second      // two arrivals closer than this are one
 	burst      = 10          // so are arrivals within a tenth of the usual gap, and a run followed by a silence ten times its length
+	shortRun   = 2 * hour    // if the run is shorter than this: a longer one leaves its pauses on the attendance sheet
 	clockSlack = 75 * minute // clocks move by an hour twice a year, and people are not clocks
 	maxHiccups = 8
 	maxLost    = 3    // more lost turns than this among 16: it has no rhythm
@@ -94,7 +95,11 @@ func (k *rhythm) arrive(t int64) bool {
 		k.last, k.born, k.run, k.runLen = t, t, t, 1
 		return true
 	}
-	if t-k.turns[n-1].at <= max(sameTurn, k.gap/burst) {
+	near := max(sameTurn, k.gap/burst)
+	if n <= firstGaps { // the usual gap may still be an accident: a device whose clock was not set, a test a year ago
+		near = min(near, day)
+	}
+	if t-k.turns[n-1].at <= near {
 		k.last = t
 		k.runLen++
 		k.doubt = doubt{}
@@ -104,7 +109,8 @@ func (k *rhythm) arrive(t int64) bool {
 		}
 		return false
 	}
-	if k.runLen >= 2 && t-k.last >= burst*(k.last-k.run) { // the whole run was one turn
+	run, silence := k.last-k.run, t-k.last
+	if k.runLen >= 2 && silence >= burst*run && (run < shortRun || run < day && silence > week) { // the whole run was one turn
 		k.foldRun(t)
 		n = len(k.turns)
 	}
@@ -182,7 +188,7 @@ func (k *rhythm) fit() {
 		return
 	}
 	slices.Sort(gaps)
-	k.gap = gaps[max(0, n/2-1)] // the lower median: of 8h 16h 8h 16h it must say 8h
+	k.gap = gaps[(n-1)/2] // the lower median: of 8h 16h 8h 16h it must say 8h
 	base := k.base()
 	k.due, k.slot = k.next(base)
 	if n < firstGaps && !k.steady || k.last-k.born < minAge {
@@ -222,6 +228,7 @@ func (k *rhythm) fit() {
 // conduct sums up how the key has behaved, turn by turn.
 type conduct struct {
 	gaps, onTime, lost, hiccups int
+	pauses                      int   // expected ones that were made
 	worst, shortest, longest    int64 // the worst lateness, outages excluded; the shortest and the longest silence, expected pauses excluded
 }
 
@@ -241,6 +248,8 @@ func (k *rhythm) conduct() conduct {
 		c.shortest = min(c.shortest, g)
 		if !asExpected { // an expected pause says nothing about how long it may stay away otherwise
 			c.longest = max(c.longest, g)
+		} else if g > c.longest {
+			c.pauses++
 		}
 		switch {
 		case t.late == notJudged:
@@ -265,18 +274,25 @@ func (k *rhythm) next(t int64) (due, slot int64) {
 	if k.gap >= 2*week {
 		return max(due, k.lastYear(t+k.gap/2)), 0
 	}
-	if back := max(k.pause(t, 24), k.pause(t, 168)); back > due {
+	// Ask about the first whole hour that begins an hour, or half a usual gap, after t: nobody closes that punctually.
+	margin := max(hour, k.gap/2)
+	if back := max(k.pause(t+margin, 24), k.pause(t+margin, 168)); back > due {
 		return back + hour, hour
+	}
+	// If the pause is too short for that, ask about the next whole hour, as long as an empty hour means something for this key.
+	if 3*k.gap <= hour {
+		if back := max(k.pause(t, 24), k.pause(t, 168)); back > due {
+			return back + hour, hour
+		}
 	}
 	return due, 0
 }
 
-// pause looks at the same moment one period ago, two periods ago, and so on. If the key was silent then too, the last two times, it returns
-// the beginning of the hour in which it is likely to come back; if it was not, 0. Silences as long as a period do not count, neither for nor
-// against: a weekend is not a daily habit, and holidays are not a weekly one.
+// pause looks at the first whole hour from t on, one period ago, two periods ago, and so on. If the key was silent then too, the last two
+// times, it returns the beginning of the hour in which it is likely to come back; if it was not, 0. Silences as long as a period do not
+// count, neither for nor against: a weekend is not a daily habit, and holidays are not a weekly one.
 func (k *rhythm) pause(t, period int64) int64 {
-	// Ask about the first whole hour that begins an hour, or half a usual gap, after t: nobody is that punctual.
-	from := (t + max(hour, k.gap/2) + hour - 1) / hour
+	from := (t + hour - 1) / hour
 	back := int64(math.MaxInt64)
 	for i, found := int64(1), 0; i <= 8 && found < 2; i++ {
 		h := from - i*period
@@ -323,6 +339,9 @@ func (k *rhythm) lastYear(t int64) int64 {
 
 // mark writes on the attendance sheet that the key came in hour h.
 func (k *rhythm) mark(h int64) {
+	if h <= k.sheetAt-sheetHours { // told too late to be of use
+		return
+	}
 	k.turnPage(h)
 	k.sheet[h%sheetHours/64] |= 1 << (h % 64)
 }

@@ -3,6 +3,7 @@ package engine
 import (
 	"cmp"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 )
@@ -174,8 +175,12 @@ type Incident struct {
 }
 
 func (e *Engine) incident(g *group, i *incident) Incident {
-	out := Incident{ID: i.id, Group: g.name, Size: len(g.keys), Since: i.opened, From: i.from, To: i.to}
+	out := Incident{ID: i.id, Group: g.name, Size: len(g.keys), Since: i.opened, To: math.MaxInt64}
 	for k := range i.keys {
+		out.From = max(out.From, k.last)
+		if due := k.expected(); due > k.last {
+			out.To = min(out.To, due)
+		}
 		if k.missing != 0 {
 			out.Missing = append(out.Missing, k.name)
 		} else {

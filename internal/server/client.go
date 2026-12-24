@@ -17,21 +17,23 @@ type client struct {
 	gone    chan struct{} // closed when nothing more will be written
 
 	// This belongs to Server.run.
-	name       string
-	resp3      bool
-	channels   []string
-	leaving    bool // nothing more is read from it
-	inMulti    bool
-	spoiled    bool // one of the queued commands was wrong
-	queued     [][]string
-	queuedSize int
+	name        string
+	resp3       bool
+	channels    []string
+	leaving     bool // nothing more is read from it
+	inMulti     bool
+	spoiled     bool // one of the queued commands was wrong
+	queued      [][]string
+	queuedSize  int
+	queuedHeavy int
 
-	mu      sync.Mutex
-	changed sync.Cond // any of the following
-	items   []any     // to be written, in order
-	flying  int       // commands that have not been answered
-	weight  int       // and their size
-	closed  bool
+	mu        sync.Mutex
+	changed   sync.Cond // any of the following
+	items     []any     // to be written, in order
+	unwritten int       // their size, more or less
+	flying    int       // commands that have not been answered
+	weight    int       // and their size
+	closed    bool
 }
 
 // What else can be in client.items, besides replies.
@@ -42,10 +44,11 @@ type (
 )
 
 const (
-	maxFlying  = 1024    // commands of one client that are read ahead
-	maxWeight  = 1 << 20 // and bytes
-	maxItems   = 1 << 18 // a client that does not read its messages is cut off
-	writeLimit = 10 * time.Second
+	maxFlying    = 1024     // commands of one client that are read ahead
+	maxWeight    = 1 << 20  // and bytes
+	maxUnwritten = 64 << 20 // bytes of replies after which no more commands are read: some clients send a long pipeline before they read
+	maxItems     = 1 << 18  // a client that does not read its messages is cut off
+	writeLimit   = time.Minute
 )
 
 func newClient(id int64, conn net.Conn) *client {
@@ -63,11 +66,12 @@ func (c *client) answered() {
 	}
 }
 
-// admit waits until there is room for one more command. It returns false if the client is gone.
-func (c *client) admit(size int) bool {
+// admit waits until there is room for one more command. Long replies are prepared one at a time, each when the one before has left. It
+// returns false if the client is gone.
+func (c *client) admit(size int, heavy bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for !c.closed && c.flying > 0 && (c.flying == maxFlying || c.weight+size > maxWeight) {
+	for !c.closed && (c.flying == maxFlying || c.flying > 0 && c.weight+size > maxWeight || c.unwritten > maxUnwritten || heavy && c.flying+c.unwritten > 0) {
 		c.changed.Wait()
 	}
 	c.flying++
@@ -82,11 +86,47 @@ func (c *client) send(items ...any) {
 	if c.closed {
 		return
 	}
-	c.items = append(c.items, items...)
+	for _, x := range items {
+		if size, ok := x.(answered); ok {
+			c.flying--
+			c.weight -= int(size)
+			continue
+		}
+		c.items = append(c.items, x)
+		c.unwritten += length(x)
+	}
 	if len(c.items) > maxItems {
 		c.shut()
 	}
 	c.changed.Broadcast()
+}
+
+// length is about what a reply takes.
+func length(x any) (n int) {
+	n = 16
+	switch x := x.(type) {
+	case string:
+		n += len(x)
+	case []string:
+		n += size(x)
+	case []any:
+		for _, y := range x {
+			n += length(y)
+		}
+	case resp.Push:
+		n += length([]any(x))
+	case resp.Map:
+		n += length([]any(x))
+	}
+	return n
+}
+
+// patient is a connection that gives up when nothing gets through for a while, and not because a lot takes long.
+type patient struct{ net.Conn }
+
+func (p patient) Write(b []byte) (int, error) {
+	p.SetWriteDeadline(time.Now().Add(writeLimit))
+	return p.Conn.Write(b)
 }
 
 // shut is called with the mutex held.
@@ -99,27 +139,22 @@ func (c *client) shut() {
 // write writes what send gets, until the client leaves or something goes wrong.
 func (c *client) write() {
 	defer close(c.gone)
-	out := resp.NewWriter(c.conn)
+	out := resp.NewWriter(patient{c.conn})
 	for {
 		c.mu.Lock()
 		for len(c.items) == 0 && !c.closed {
 			c.changed.Wait()
 		}
-		items, closed := c.items, c.closed
+		items, closed, written := c.items, c.closed, c.unwritten
 		c.items = nil
 		c.mu.Unlock()
 		if closed {
 			return
 		}
-		commands, weight := 0, 0
-		c.conn.SetWriteDeadline(time.Now().Add(writeLimit))
 		for _, item := range items {
 			switch item := item.(type) {
 			case setProtocol:
 				out.Resp3 = item == 3
-			case answered:
-				commands++
-				weight += int(item)
 			case hangUp:
 				closed = true
 			default:
@@ -131,8 +166,7 @@ func (c *client) write() {
 		}
 		err := out.Flush()
 		c.mu.Lock()
-		c.flying -= commands
-		c.weight -= weight
+		c.unwritten -= written
 		if closed || err != nil {
 			c.shut()
 		}

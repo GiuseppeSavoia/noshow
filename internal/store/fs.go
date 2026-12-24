@@ -50,7 +50,10 @@ func (OS) Open(path string) (File, error) {
 }
 
 func (OS) Create(path string) (File, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600) // never through a link that somebody has left there
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +86,21 @@ func (OS) Same(path string, f File) (bool, error) {
 		return false, err
 	}
 	return os.SameFile(there, here), nil
+}
+
+// Resolve follows symbolic links, also those that lead to a file that is not there: otherwise the link would be replaced, and not the file.
+func Resolve(path string) (string, error) {
+	for range 40 {
+		target, err := os.Readlink(path)
+		if err != nil { // it is not a link
+			return path, nil
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = target
+	}
+	return "", fmt.Errorf("%s: too many symbolic links", path)
 }
 
 // Lock makes sure that only one process uses the database at path, until it ends or calls unlock. The lock is on a file of its own, because

@@ -131,7 +131,7 @@ func ParseTime(s string, loc *time.Location) (time.Time, error) {
 	}
 	for _, l := range layouts {
 		if t, err := time.ParseInLocation(l, s, loc); err == nil {
-			if t.Year() < 1970 || t.Year() > 5000 {
+			if t.UnixMilli() < 0 || t.Year() > 5000 {
 				return time.Time{}, bad
 			}
 			return t, nil

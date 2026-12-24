@@ -116,9 +116,9 @@ func TestCrashes(t *testing.T) {
 	for seed := range seeds {
 		r := rand.New(rand.NewPCG(uint64(seed), 1))
 		d := newDisk(r)
-		var truth []byte // what the last life wrote, as far as it was promised
-		var most []byte  // and all of it
-		for life := range byte(6) {
+		var truth []byte            // what the last life wrote, as far as it was promised
+		var most []byte             // and all of it
+		for life := range byte(7) { // the last one only looks
 			d.stopAt, d.failAt = 0, 0
 			before := &history{}
 			if d.names["db"] != nil {
@@ -138,11 +138,14 @@ func TestCrashes(t *testing.T) {
 			} else if len(truth) > 0 {
 				t.Fatalf("seed %d, life %d: the file is gone", seed, life)
 			}
+			if life == 6 {
+				break
+			}
 			d.calls = 0
 			if r.IntN(4) == 0 {
-				d.failAt = 1 + r.IntN(30)
+				d.failAt = 1 + r.IntN(60)
 			} else {
-				d.stopAt = 1 + r.IntN(60)
+				d.stopAt = 1 + r.IntN(100)
 			}
 			h, promised, err := live(d, r, life, 12)
 			if promised < 0 { // it did not get as far as putting its own file in place
@@ -337,9 +340,6 @@ func TestRealFiles(t *testing.T) {
 			}
 		}
 	}
-	if err := s.Check(); err != nil {
-		t.Error(err)
-	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 || info.Size() != s.Snapshot()+s.Log() {
 		t.Errorf("%v %v, want %d bytes", info, err, s.Snapshot()+s.Log())
 	}
@@ -347,16 +347,25 @@ func TestRealFiles(t *testing.T) {
 	if torn, err := Load(OS{}, path, got.read); err != nil || torn != 0 || !bytes.Equal(got.lives, h.lives) {
 		t.Errorf("read %d of %d, %d torn, %v", len(got.lives), len(h.lives), torn, err)
 	}
+	backup, _ := os.ReadFile(path)
+	write := func() error { s.Vouch(); return s.Commit() }
 	os.Remove(path)
-	if err := s.Check(); !errors.Is(err, os.ErrNotExist) {
+	if err := write(); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("after the file was deleted: %v", err)
 	}
-	if err := errors.Join(s.Rewrite(h.snapshot), s.Check()); err != nil {
+	if err := errors.Join(s.Rewrite(h.snapshot), write()); err != nil {
+		t.Errorf("after it was written again: %v", err)
+	}
+	os.WriteFile(path, backup, 0o600) // cp: the same file with something else in it
+	if err := write(); !errors.Is(err, ErrReplaced) {
+		t.Errorf("after a backup was copied over it: %v", err)
+	}
+	if err := errors.Join(s.Rewrite(h.snapshot), write()); err != nil {
 		t.Errorf("after it was written again: %v", err)
 	}
 	os.Remove(path)
 	os.WriteFile(path, nil, 0o600)
-	if err := s.Check(); !errors.Is(err, ErrReplaced) {
+	if err := write(); !errors.Is(err, ErrReplaced) {
 		t.Errorf("after the file was replaced: %v", err)
 	}
 	if err := s.Close(); err != nil {
@@ -368,6 +377,51 @@ func TestRealFiles(t *testing.T) {
 	} else {
 		unlock()
 	}
+}
+
+// TestLinks: a link at the place of the new file is not followed, and one that leads to the database is kept.
+func TestLinks(t *testing.T) {
+	dir := t.TempDir()
+	in := func(name string) string { return filepath.Join(dir, name) }
+	os.WriteFile(in("victim"), []byte("precious"), 0o644)
+	os.Symlink(in("victim"), in("db.tmp"))
+	s, err := Create(OS{}, in("db"), (&history{}).snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if b, _ := os.ReadFile(in("victim")); string(b) != "precious" {
+		t.Error("another file was overwritten through a link")
+	}
+	os.WriteFile(in("db.tmp"), nil, 0o666)
+	if err := s.Rewrite((&history{}).snapshot); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if info, _ := os.Stat(in("db")); info.Mode().Perm() != 0o600 {
+		t.Errorf("the file has mode %v", info.Mode())
+	}
+	os.Symlink("db", in("a"))
+	os.Symlink("a", in("b"))
+	os.Symlink("not/there", in("c"))
+	os.Symlink("loop", in("loop"))
+	for from, to := range map[string]string{"db": "db", "a": "db", "b": "db", "c": "not/there", "nothing": "nothing"} {
+		if got, err := Resolve(in(from)); got != in(to) || err != nil {
+			t.Errorf("%s leads to %s, %v", from, got, err)
+		}
+	}
+	if _, err := Resolve(in("loop")); err == nil {
+		t.Error("a loop has an end")
+	}
+}
+
+func TestTooLongToBeRead(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("a record that Load would not read was accepted")
+		}
+	}()
+	(&Store{}).Append(Record{1, make([]byte, maxBody+1)})
 }
 
 // FuzzLoad: whatever the bytes are, Load neither panics nor asks for much memory, and what it accepts could have been written.

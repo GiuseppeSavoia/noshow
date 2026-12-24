@@ -28,7 +28,7 @@ func newBench(t *testing.T, cfg Config) *bench {
 }
 
 func (b *bench) restart(cfg Config) {
-	s, _, err := newServer(cfg, b.fs)
+	s, err := newServer(cfg, b.fs)
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -280,7 +280,18 @@ func TestPlumbing(t *testing.T) {
 		"MULTI", "OK", "EXEC", "[]",
 		"set a 1", "-ERR unknown command 'SET': noshow keeps no values, only when keys came: use SEEN key",
 		"TTL a", "-ERR unknown command 'TTL': use NEXT key",
+		"KEYS "+strings.Repeat("x", 1025), "-ERR the pattern is longer than 1024 bytes",
 		"QUIT", "OK <bye>")
+	for _, much := range []string{"SEEN" + strings.Repeat(` ""`, 60000), "KEYS"} { // about 1 MB each, and a long reply
+		c := b.visitor()
+		b.askAs(c, "MULTI")
+		n := 1
+		for ; n < 1000 && b.askAs(c, much) == "QUEUED"; n++ {
+		}
+		if n != 9 && n != 101 {
+			t.Errorf("command %d was refused", n)
+		}
+	}
 	info := b.askAs(b.visitor(), "INFO")
 	for _, want := range []string{"\r\nloading:0\r\n", "\r\nkeys:1\r\n", "\r\nlearning:1\r\n", "\r\nwebhook:off\r\n", "\r\nlast_blind_from:never\r\n"} {
 		if !strings.Contains(info, want) {
@@ -342,7 +353,7 @@ func TestSleep(t *testing.T) {
 		t.Error("INFO does not say that the clock is behind")
 	}
 	b.now = b.now.Add(-time.Hour)
-	if err := b.s.settle(); err == nil || !strings.HasPrefix(err.Error(), "the system clock went back by 1h 10m") {
+	if err := b.s.settle(); err == nil || !strings.HasPrefix(err.Error(), "the system clock went back by 1h 10m, and noshow cannot wait for so long") {
 		t.Errorf("got %v", err)
 	}
 }
@@ -354,8 +365,23 @@ func TestForget(t *testing.T) {
 	b.expect("SEEN order:3", "1", "KEYS", "[order:1 | order:2 | order:3]")
 	b.wait(2 * 24 * time.Hour)
 	b.expect("KEYS", "[order:2 | order:3]")
+	<-b.s.lines // about the new file
 	if line := <-b.s.lines; line != "2026-02-05T00:00:00Z  forgot order:1, silent for 30d and nothing was expected of them" {
 		t.Errorf("got %s", line)
+	}
+}
+
+func TestLostLines(t *testing.T) {
+	b := newBench(t, Config{})
+	b.s.lines = make(chan string, 2)
+	for i := range 5 {
+		b.s.print(start, fmt.Sprint(i))
+	}
+	<-b.s.lines
+	<-b.s.lines
+	b.s.print(start, "5")
+	if got := <-b.s.lines + " | " + <-b.s.lines; got != "2026-01-05T00:00:00Z  3 lines are missing here, there was no room for them | 2026-01-05T00:00:00Z  5" {
+		t.Errorf("got %s", got)
 	}
 }
 

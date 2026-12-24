@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/GiuseppeSavoia/noshow/internal/engine"
@@ -24,6 +25,9 @@ type core struct {
 	s      *store.Store
 	logged int64          // the time of the last record
 	news   []engine.Event // what commit has not made public yet
+	notes  []string       // for people
+
+	told map[string]int64 // the keys that the other side of the webhook believes to be missing, and the incident in which they were told
 }
 
 // The kinds of records. Their bodies are numbers, as varints, the first of which is always the present; and then names.
@@ -36,6 +40,8 @@ const (
 	recBy     = 'o' // EXPECT: by, key
 	recAuto   = 'x' // EXPECT ... AUTO: key
 	recDelete = 'd' // keys
+	recTold   = 'w' // the webhook has told that they are missing: incident, keys
+	recUntold = 'u' // and that they no longer are: keys
 )
 
 const (
@@ -45,38 +51,58 @@ const (
 )
 
 // openCore reads the file, if there is one, and puts a fresh one in its place. Between the last record and the present, nobody was listening.
-func openCore(fs store.FS, path string, clock func() int64) (c *core, notes []string, err error) {
-	c = &core{fs: fs, path: path, e: engine.New()}
+func openCore(fs store.FS, path string, clock func() int64) (c *core, err error) {
+	c = newCore(fs, path)
 	torn, err := store.Load(fs, path, func(r store.Record) error { _, err := c.apply(r); return err })
 	now := clock() // reading may have taken a while
 	switch last := c.e.Now(); {
 	case errors.Is(err, os.ErrNotExist):
 		c.e.Advance(now)
-		notes = append(notes, fmt.Sprintf("%s is new, it knows no keys yet", path))
+		c.note("%s is new, it knows no keys yet", path)
 	case err != nil:
-		return nil, nil, err
+		return nil, err
 	case last > now+slack.Milliseconds():
-		return nil, nil, fmt.Errorf("the system clock says %s, but %s was written at %s: one of the two is wrong", engine.Clock(now), path, engine.Clock(last))
+		return nil, fmt.Errorf("the system clock says %s, but the last record of %s was written at %s: one of the two is wrong. If it is the record, "+
+			"start from a backup, or wait until %s", engine.Clock(now), path, engine.Clock(last), engine.Clock(last-slack.Milliseconds()))
 	default:
 		if torn > 0 {
-			notes = append(notes, fmt.Sprintf("the last write was interrupted: %d bytes that nobody had been promised are gone", torn))
+			c.note("the last %d bytes of %s make no sense, probably because a write was interrupted: they are gone", torn, path)
 		}
 		if last > 0 && now > last {
-			notes = append(notes, fmt.Sprintf("nobody was listening from %s to %s", engine.Clock(last), engine.Clock(now)))
+			c.note("nobody was listening from %s to %s", engine.Clock(last), engine.Clock(now))
 		}
 		c.e.Blind(now)
 	}
 	c.s, err = store.Create(fs, path, c.snapshot)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	c.logged = c.e.Now()
 	c.e.OnEvent = func(ev engine.Event) { c.news = append(c.news, ev) }
-	return c, notes, nil
+	return c, nil
+}
+
+func (c *core) note(format string, a ...any) { c.notes = append(c.notes, fmt.Sprintf(format, a...)) }
+
+func newCore(fs store.FS, path string) *core {
+	return &core{fs: fs, path: path, e: engine.New(), told: map[string]int64{}}
 }
 
 func (c *core) snapshot(emit func(store.Record)) {
 	c.e.Save(func(b []byte) { emit(store.Record{Kind: recState, Body: b}) })
+	for id, keys := range byIncident(c.told) {
+		for some := range slices.Chunk(keys, namesEach) {
+			emit(record(recTold, c.e.Now(), []int64{id}, some...))
+		}
+	}
+}
+
+func byIncident(told map[string]int64) map[int64][]string {
+	out := map[int64][]string{}
+	for k, id := range told {
+		out[id] = append(out[id], k)
+	}
+	return out
 }
 
 func record(kind byte, now int64, numbers []int64, names ...string) store.Record {
@@ -101,7 +127,7 @@ func (c *core) apply(r store.Record) (n int, err error) {
 	b := r.Body
 	number := func() int64 {
 		x, size := binary.Varint(b)
-		if size <= 0 {
+		if size <= 0 || x < 0 {
 			b, err = nil, errRecord
 			return 0
 		}
@@ -142,6 +168,11 @@ func (c *core) apply(r store.Record) (n int, err error) {
 		names(func(key string) bool { c.e.ExpectAuto(key); return true })
 	case recDelete:
 		names(c.e.Delete)
+	case recTold:
+		id := number()
+		names(func(key string) bool { c.told[key] = id; return true })
+	case recUntold:
+		names(func(key string) bool { delete(c.told, key); return true })
 	default:
 		return 0, fmt.Errorf("a record of kind %d was written by another version of noshow", r.Kind)
 	}
@@ -186,35 +217,43 @@ func (c *core) commit() ([]engine.Event, error) {
 	if len(c.news) > 0 && c.e.Now() > c.logged {
 		c.do(recTick, c.e.Now(), nil)
 	}
-	if err := c.s.Commit(); err != nil {
-		return nil, fmt.Errorf("cannot write %s: %w", c.path, err)
+	if err := c.save(); err != nil {
+		return nil, err
 	}
 	news := c.news
 	c.news = nil
 	return news, nil
 }
 
-// tick is done now and then: it writes down that somebody was still listening, and looks after the file.
-func (c *core) tick() (note string, err error) {
+func (c *core) save() error {
+	err := c.s.Commit()
+	if errors.Is(err, os.ErrNotExist) { // everything that the file said is also in memory
+		c.note("%s had been deleted, it has been written again", c.path)
+		err = c.s.Rewrite(c.snapshot)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot write: %w", err)
+	}
+	return nil
+}
+
+// tick is done now and then: it writes down that somebody was still listening, and that everything up to here is safe.
+func (c *core) tick() error {
 	c.do(recTick, c.e.Now(), nil)
 	c.s.Vouch()
-	if err := c.s.Commit(); err != nil {
-		return "", fmt.Errorf("cannot write %s: %w", c.path, err)
+	return c.save()
+}
+
+// compact makes the file shorter if the log has become long.
+func (c *core) compact() error {
+	if c.s.Log() <= max(minLog, 2*c.s.Snapshot()) {
+		return nil
 	}
-	err = c.s.Check()
-	if errors.Is(err, os.ErrNotExist) {
-		note = c.path + " had been deleted, it has been written again"
-	} else if err != nil {
-		return "", err
-	} else if c.s.Log() <= max(minLog, 2*c.s.Snapshot()) {
-		return "", nil
+	if err := c.s.Rewrite(c.snapshot); err != nil {
+		return fmt.Errorf("cannot rewrite: %w", err)
 	}
-	return note, c.s.Rewrite(c.snapshot)
+	return nil
 }
 
 // close leaves everything on disk.
-func (c *core) close() error {
-	c.do(recTick, c.e.Now(), nil)
-	c.s.Vouch()
-	return errors.Join(c.s.Commit(), c.s.Close())
-}
+func (c *core) close() error { return errors.Join(c.tick(), c.s.Close()) }

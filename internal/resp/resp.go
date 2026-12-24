@@ -67,11 +67,11 @@ func (r *Reader) Command() ([]string, error) {
 		} else {
 			args, err = r.array()
 		}
-		r.first = false
 		if err != nil {
 			return nil, unexpected(err)
 		}
 		if len(args) > 0 {
+			r.first = false
 			return args, nil
 		}
 	}
@@ -174,10 +174,10 @@ func (r *Reader) text() ([]string, error) {
 }
 
 func looksLikeHTTP(s string, first bool) bool {
-	if first && strings.Contains(s, " HTTP/") {
+	word, rest, _ := strings.Cut(s, " ")
+	if first && (strings.Contains(s, " HTTP/") || strings.EqualFold(word, "GET") && strings.HasPrefix(rest, "/")) {
 		return true
 	}
-	word, _, _ := strings.Cut(s, " ")
 	return strings.EqualFold(word, "Host:") || strings.EqualFold(word, "POST")
 }
 

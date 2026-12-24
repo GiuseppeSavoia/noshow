@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"path/filepath"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -71,6 +70,7 @@ type Server struct {
 	err      error
 
 	lines    chan string                 // for cfg.Print, which may be slow
+	lost     int                         // lines for which there was no room
 	audience map[string]map[*client]bool // by channel
 	outgoing []delivery                  // replies that wait for the disk
 	nextTick int64
@@ -113,8 +113,8 @@ func Start(cfg Config) (_ *Server, err error) {
 			return nil, errors.New("the address of the webhook must begin with http:// or https://")
 		}
 	}
-	if real, err := filepath.EvalSymlinks(cfg.Path); err == nil { // or the link would be replaced, and not the file
-		cfg.Path = real
+	if cfg.Path, err = store.Resolve(cfg.Path); err != nil {
+		return nil, err
 	}
 	unlock, err := store.Lock(cfg.Path)
 	if err != nil {
@@ -137,16 +137,14 @@ func Start(cfg Config) (_ *Server, err error) {
 			listener.Close()
 		}
 	}()
-	s, notes, err := newServer(cfg, store.OS{})
+	s, err := newServer(cfg, store.OS{})
 	if err != nil {
 		return nil, err
 	}
 	debug.FreeOSMemory() // reading a long log leaves a lot behind
 	s.listener = listener
 	s.print(s.started, fmt.Sprintf("noshow %s listens on %s, its memory is %s", cfg.Version, listener.Addr(), cfg.Path))
-	for _, n := range notes {
-		s.print(s.started, n)
-	}
+	s.printNotes()
 	s.print(s.started, s.core.e.Summary(func(string) bool { return true }))
 
 	var ctx context.Context
@@ -155,7 +153,7 @@ func Start(cfg Config) (_ *Server, err error) {
 	go s.beat()
 	go s.accept()
 	if s.hook != nil {
-		go s.hook.run(ctx, s.call, s.core.e, s.pulse.beat)
+		go s.hook.run(ctx, s.call, s.core)
 	}
 	printed := make(chan struct{})
 	go func() {
@@ -181,8 +179,8 @@ func Start(cfg Config) (_ *Server, err error) {
 	return s, nil
 }
 
-// newServer makes everything that does not need a port. notes are for people.
-func newServer(cfg Config, fs store.FS) (s *Server, notes []string, err error) {
+// newServer makes everything that does not need a port.
+func newServer(cfg Config, fs store.FS) (s *Server, err error) {
 	if cfg.clock == nil {
 		cfg.clock = time.Now
 	}
@@ -191,25 +189,35 @@ func newServer(cfg Config, fs store.FS) (s *Server, notes []string, err error) {
 	}
 	cfg.Forget = cmp.Or(cfg.Forget, 400*when.Day)
 	cfg.MaxKeys = cmp.Or(cfg.MaxKeys, 1_000_000)
-	cfg.MaxClients = cmp.Or(cfg.MaxClients, 10_000)
+	cfg.MaxClients = min(cmp.Or(cfg.MaxClients, 10_000), files()-32) // some are needed for other things than clients
 	cfg.loginTime = cmp.Or(cfg.loginTime, loginTime)
 	s = &Server{
-		cfg: cfg, lines: make(chan string, 1000),
+		cfg: cfg, lines: make(chan string, 10_000),
 		requests: make(chan request, 1024), calls: make(chan func()), quit: make(chan struct{}), done: make(chan struct{}),
 		audience: map[string]map[*client]bool{channelMissing: {}, channelCleared: {}}, clients: map[*client]bool{},
 	}
 	s.pulse.clock = cfg.clock
-	s.core, notes, err = openCore(fs, cfg.Path, s.pulse.beat)
+	s.core, err = openCore(fs, cfg.Path, s.pulse.beat)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	s.started = s.core.e.Now()
+	s.pulse.last = max(s.pulse.last, s.started) // the clock may be a little behind the file
 	s.nextTidy = s.started + forgetEvery.Milliseconds()
 	s.journal = NewJournal(s.core.e, s.print)
 	if cfg.Webhook != "" {
-		s.hook = newWebhook(cfg.Webhook, s.core.e, cmp.Or(cfg.gather, gather), cmp.Or(cfg.pause, pause))
+		s.hook = newWebhook(cfg.Webhook, cmp.Or(cfg.gather, gather), cmp.Or(cfg.pause, pause))
 	}
-	return s, notes, nil
+	return s, nil
+}
+
+// files is how many files the process may have open.
+func files() int {
+	var limit syscall.Rlimit
+	if syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit) != nil {
+		return 256
+	}
+	return int(min(limit.Cur, 1<<30))
 }
 
 // Addr is where the server listens.
@@ -224,11 +232,26 @@ func (s *Server) Wait() error {
 	return s.err
 }
 
+func (s *Server) printNotes() {
+	for _, n := range s.core.notes {
+		s.print(s.core.e.Now(), n)
+	}
+	s.core.notes = nil
+}
+
 // print does not wait either: somebody may have stopped the terminal with Ctrl-S.
 func (s *Server) print(at int64, line string) {
+	if s.lost > 0 {
+		select {
+		case s.lines <- fmt.Sprintf("%s  %d lines are missing here, there was no room for them", engine.Clock(at), s.lost):
+			s.lost = 0
+		default:
+		}
+	}
 	select {
 	case s.lines <- engine.Clock(at) + "  " + line:
 	default:
+		s.lost++
 	}
 }
 
@@ -341,7 +364,8 @@ func (s *Server) settle() error {
 		return err
 	}
 	if behind := time.Duration(s.pulse.behind.Load()) * time.Millisecond; behind > slack {
-		return fmt.Errorf("the system clock went back by %s: noshow cannot wait for so long, start it again when the clock is right", short(behind.Milliseconds()))
+		return fmt.Errorf("the system clock went back by %s, and noshow cannot wait for so long. If the clock was wrong before and is right now, "+
+			"start from a backup, or wait until %s", short(behind.Milliseconds()), engine.Clock(s.core.e.Now()-slack.Milliseconds()))
 	}
 	return s.tidy()
 }
@@ -354,7 +378,9 @@ func (s *Server) commit() error {
 	for _, d := range s.outgoing {
 		d.to.send(d.items...)
 	}
+	clear(s.outgoing) // it may have been a lot
 	s.outgoing = s.outgoing[:0]
+	s.printNotes()
 	if len(news) == 0 {
 		return nil
 	}
@@ -403,13 +429,10 @@ func (s *Server) tidy() error {
 	}
 	if now >= s.nextTick {
 		s.nextTick = now + tickEvery.Milliseconds()
-		note, err := s.core.tick()
-		if err != nil {
+		if err := errors.Join(s.core.tick(), s.core.compact()); err != nil {
 			return err
 		}
-		if note != "" {
-			s.print(now, note)
-		}
+		s.printNotes()
 	}
 	return nil
 }
@@ -462,12 +485,10 @@ func (s *Server) finish() error {
 	if err := s.commit(); err != nil {
 		return err
 	}
-	if s.hook != nil {
-		body, _ := s.hook.compose(s.core.e)
-		s.hook.last <- body
-	}
+	err := s.core.close()
+	s.printNotes()
 	s.print(s.core.e.Now(), "stopped")
-	return s.core.close()
+	return err
 }
 
 // ---- clients ----
@@ -540,6 +561,8 @@ const (
 
 func (s *Server) read(c *client) error {
 	in := resp.NewReader(c.conn)
+	in.Limit = loginLimit
+	c.conn.SetReadDeadline(time.Now().Add(s.cfg.loginTime))
 	known := false
 	for {
 		if !known {
@@ -547,16 +570,13 @@ func (s *Server) read(c *client) error {
 			if known = c.trusted.Load(); known {
 				in.Limit = resp.MaxCommand
 				c.conn.SetReadDeadline(time.Time{})
-			} else {
-				in.Limit = loginLimit
-				c.conn.SetReadDeadline(time.Now().Add(s.cfg.loginTime))
 			}
 		}
 		args, err := in.Command()
 		if err != nil {
 			return err
 		}
-		if !c.admit(size(args)) {
+		if !c.admit(size(args), heavy(args)) {
 			return net.ErrClosed
 		}
 		select {

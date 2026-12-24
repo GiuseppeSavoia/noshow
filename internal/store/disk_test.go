@@ -108,6 +108,9 @@ func (d *disk) SyncDir(string) error {
 }
 
 func (d *disk) Same(path string, f File) (bool, error) {
+	if d.call() {
+		return false, errDisk
+	}
 	n := d.names[path]
 	if n == nil {
 		return false, os.ErrNotExist
@@ -197,10 +200,19 @@ type handle struct {
 	n *inode
 }
 
-func (h *handle) Close() error         { return nil }
-func (h *handle) Size() (int64, error) { return int64(len(h.n.data)), nil }
+func (h *handle) Close() error { return nil }
+
+func (h *handle) Size() (int64, error) {
+	if h.d.call() {
+		return 0, errDisk
+	}
+	return int64(len(h.n.data)), nil
+}
 
 func (h *handle) ReadAt(b []byte, at int64) (int, error) {
+	if h.d.call() {
+		return 0, errDisk
+	}
 	if at >= int64(len(h.n.data)) {
 		return 0, io.EOF
 	}
